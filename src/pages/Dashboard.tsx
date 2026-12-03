@@ -54,6 +54,17 @@ function MarketCardBody({ item }: { item: MarketOverview }) {
     : item.symbol.replace('USDT', '');
   const confirmedPatterns = item.patterns.filter(p => p.confirmed);
   const volumeRatio = item.avgVolume > 0 ? item.volume / item.avgVolume : 1;
+  // В карточке показываем РАЗНОНАПРАВЛЕННЫЕ сценарии: раньше брался просто
+  // signals.slice(0, 2), а движок ранжирует список по статусу/качеству, и оба
+  // первых слота почти всегда оказывались однотипными бычьими разворотами
+  // («всегда long»). Берём самый свежий long и самый свежий short.
+  const cardSignals = (() => {
+    const firstLong = item.signals.find(s => s.direction === 'long');
+    const firstShort = item.signals.find(s => s.direction === 'short');
+    const both = [firstLong, firstShort].filter((s): s is NonNullable<typeof s> => Boolean(s));
+    // Порядок — как в исходном рейтинге движка (свежесть/статус/качество).
+    return both.length > 0 ? both : item.signals.slice(0, 2);
+  })();
   const getTrendIcon = (trend: string) => {
     if (trend === 'ВОСХОДЯЩИЙ') return <TrendingUp className="w-4 h-4 text-green-400" />;
     if (trend === 'НИСХОДЯЩИЙ') return <TrendingDown className="w-4 h-4 text-red-400" />;
@@ -152,7 +163,7 @@ function MarketCardBody({ item }: { item: MarketOverview }) {
             {`${t('Сценарии')} (${item.signals.length})`}
           </div>
           <div className="space-y-1">
-            {item.signals.slice(0, 2).map((signal, idx) => (
+            {cardSignals.map((signal, idx) => (
               <div key={idx} className={`p-2 rounded text-xs ${
                 signal.direction === 'long' ? 'bg-green-500/5 border border-green-500/20' : 'bg-red-500/5 border border-red-500/20'
               }`}>
