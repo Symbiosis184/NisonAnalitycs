@@ -366,7 +366,18 @@ export class ZoneVoter {
     const flippedRawSet = new Set<Zone>();
     const ownBreakIdx = (z: Zone): number => {
       if (!z.bookBand) return -1;
-      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) return z.bandBreakIndex;
+      // F2/N4 (настройка проекта, согласование конвенции с polarityStatus):
+      // для полосы со СВОИМ startCheckIndex собственные закрытия считаются
+      // строго от бара, следующего за баром формации. Поле bandBreakIndex
+      // заполняется в levels.dedupeZones и может относиться к ДРУГОЙ полосе
+      // слитого кластера — если её индекс раньше нашего startCheckIndex,
+      // это событие ДО формации данной зоны (look-ahead), использовать его
+      // нельзя. routeBookZones при breakIdx < startCheckIndex сканирует
+      // полосу сама — здесь поступаем так же: возвращаем -1.
+      const sci = z.bookBand.startCheckIndex ?? 0;
+      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) {
+        return z.bandBreakIndex >= sci ? z.bandBreakIndex : -1;
+      }
       const { startCheckIndex, ...band } = z.bookBand;
       return firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
     };
@@ -1164,6 +1175,16 @@ export class ZoneVoter {
         // по закрытию (задача 2, ЗГ гл. 2 — «пока цены закрытия держатся выше
         // поддержки, она остается в силе»).
         const startCheckIndex = b.index + 1;
+        // F2/N4 (настройка проекта, согласование конвенции индексов): поле
+        // bookBand.startCheckIndex хранится ОТНОСИТЕЛЬНО массива candles,
+        // передаваемого в collect() — как bandBreakIndex и как gi()-конвенция
+        // addWindowLevels. Раньше сюда писался ЛОКАЛЬНЫЙ индекс окна win:
+        // routeBookZones сканирует полный массив, и для полос из начала окна
+        // локальный индекс читался как глобальный — фазы «пробой → возврат →
+        // удержание» терялись, легитимный полярный флип не возникал
+        // (падающий тест задачи 2). Собственный bandBreakIndex ниже при этом
+        // вычислялся корректно — именно из-за рассинхрона двух полей одна и
+        // та же полоса давала разные ответы в разных местах.
         // F6 / N4-конвенция: bandBreakIndex хранится ОТНОСИТЕЛЬНО массива
         // candles, передаваемого в collect() (как в addWindowLevels), а не
         // локально для окна win. Иначе после сдвига окна индексы фаз
@@ -1183,7 +1204,7 @@ export class ZoneVoter {
             c.time, params.tolerance, 1,
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
-              startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'support' },
+              startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'support', startCheckIndex: gi(startCheckIndex) },
               // Собственный подтверждённый пробой: индекс ПЕРВОГО закрытия за
               // дальней границей СВОЕЙ полосы, а не os+1 кластера. N4: скан идёт
               // по ПОЛНОМУ массиву candles в конвенции gi()-индексов (как у окон),
@@ -1209,7 +1230,7 @@ export class ZoneVoter {
             c.time, params.tolerance, 1,
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
-              startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'resistance' },
+              startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'resistance', startCheckIndex: gi(startCheckIndex) },
               bandBreakIndex: (() => {
                 // N4: см. ветку поддержки — скан по полному массиву, не раньше
                 // конца бара-предшественника (нет look-ahead).
@@ -1443,9 +1464,25 @@ export class ZoneVoter {
         // накопленная формула — проектная эвристика).
         touchVolume: data.touchVolumeSum,
         bookBand: data.bookBand
-          ? { ...data.bookBand, startCheckIndex: data.startCheckIndex }
+          ? {
+              ...data.bookBand,
+              // F2/N4 (настройка проекта): собственное поле полосы имеет
+              // приоритет — при слиянии кластеров data.startCheckIndex берётся
+              // MIN по полосам и для более поздней полосы читался бы как
+              // событие ДО её формации (потеря фаз «пробой → возврат →
+              // удержание», падающий тест задачи 2).
+              startCheckIndex: data.bookBand.startCheckIndex ?? data.startCheckIndex,
+            }
           : undefined,
-        bandBreakIndex: data.bandBreakIndex,
+        // F2/N4: bandBreakIndex из levels.dedupeZones может относиться к ДРУГОЙ
+        // полосе слитого кластера; если он раньше собственной формации полосы —
+        // это look-ahead, отбрасываем (routeBookZones/ownBreakIdx пересчитают).
+        bandBreakIndex: (() => {
+          const bbi = data.bandBreakIndex;
+          if (bbi === undefined) return undefined;
+          const sci = data.bookBand?.startCheckIndex ?? data.startCheckIndex ?? 0;
+          return bbi >= sci ? bbi : undefined;
+        })(),
       });
     }
 

@@ -58,7 +58,19 @@ export type BookBandRole = 'support' | 'resistance';
  * (см. задачу 3); при пробое по закрытию за ДАЛЬНЕЙ границей роль меняется
  * на полярную (ЯС гл. 11), а не «зона удаляется» (см. задачу 2).
  */
-export interface BookBandGeom { lo: number; hi: number; role: BookBandRole }
+export interface BookBandGeom {
+  lo: number;
+  hi: number;
+  role: BookBandRole;
+  /**
+   * F2/N4 (настройка проекта): глобальный индекс бара, СЛЕДУЮЩЕГО за
+   * сформировавшим полосу баром (в конвенции массива candles, передаваемого в
+   * ZoneVoter.collect). Обязателен для полос, построенных по окну lookback:
+   * без него routeBookZones читал локальный индекс окна как глобальный и
+   * терял фазы «пробой → возврат → удержание» (падающий тест задачи 2).
+   */
+  startCheckIndex?: number;
+}
 
 /**
  * Индекс ПЕРВОГО собственного закрытия полосы за её дальней границей.
@@ -348,7 +360,7 @@ export function dedupeZones<T extends ZoneClusterData>(
         last!.data.startCheckIndex = Math.min(
           last!.data.startCheckIndex ?? data.startCheckIndex, data.startCheckIndex);
       }
-      if (data.bookBand) last!.bands.push({ level, band: data.bookBand, fromIdx: data.startCheckIndex ?? 0 });
+      if (data.bookBand) last!.bands.push({ level, band: data.bookBand, fromIdx: data.bookBand.startCheckIndex ?? data.startCheckIndex ?? 0 });
       // ЗАДАЧА 9: суммарный относительный объём касаний при слиянии кластеров.
       if (data.touchVolumeSum !== undefined) {
         last!.data.touchVolumeSum =
