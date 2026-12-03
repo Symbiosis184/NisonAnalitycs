@@ -415,6 +415,7 @@ export class ZoneVoter {
         o.bookBand !== undefined && o.bookBand.role === z.bookBand!.role;
       const allBook = (z.bookBand.role === 'support' ? bookSupRaw : bookResRaw)
         .filter(sameRole);
+
       // N2/F2-согласование: подавление «связанным более ранним пробоем» допустимо
       // только если ранняя полоса действительно ЖИВАЯ в своей исходной роли.
       // Если она была пробита и ушла во флип (полярность ЯС гл. 11), её старый
@@ -441,6 +442,16 @@ export class ZoneVoter {
         const covers =
           o.bookBand.lo <= z.bookBand!.lo + 1e-9 && o.bookBand.hi >= z.bookBand!.hi - 1e-9;
         if (!covers) return;
+        // F2/N4 (настройка проекта, не из книг): полоса z с СОБСТВЕННЫМ
+        // подтверждённым закрытием за своей дальней границей (после своей
+        // формации) несёт свою хронологию «пробой → возврат → удержание»
+        // (ЗГ гл. 2) и не подавляется «связанным более ранним пробоем».
+        // Легитимный полярный флип не должен теряться вместе с зоной — тот
+        // же дефект класса N2 (полоса скрыта И зона подавлена → уровень
+        // исчезает из обеих корзин). Для полос БЕЗ собственного пробоя
+        // (bbi отсутствует / раньше формации) прежняя семантика подавления
+        // дубликатов сохранена полностью.
+        if (ownConfirmedBreak(z) >= 0) return;
         const oi = ownBreakIdx(o);
         if (oi < 0 || oi > zi) return;
         if (oi < zi) dominated = true;
@@ -488,7 +499,21 @@ export class ZoneVoter {
       for (let i = breakIdx + 1; i < candles.length; i++) {
         const c = candles[i];
         if (c.high >= band.lo && c.low <= band.hi) {
-          if (polRole === 'resistance' ? c.close < band.lo : c.close > band.hi) {
+          // F2 (ЯС гл. 11 — «прежняя поддержка становится новым сопротивлением,
+          // прежнее сопротивление — новой поддержкой»): бар возврата касается
+          // полосы и закрывается на её границе со стороны новой роли:
+          //  - polRole='resistance' (бывшая поддержка): возврат СНИЗУ — close
+          //    внутри полосы (>= lo, <= hi); дальнейшее удержание над зоной
+          //    проверяется separately через lastHolds (ЗГ гл. 2);
+          //  - polRole='support' (бывшее сопротивление): возврат СВЕРХУ — close
+          //    строго ниже полосы (< lo), зеркально свинговому addPolarityLevels.
+          // Раньше для polRole='support' требовалось close > hi — это описывало
+          // пробой полосы вверх, а не возврат к ней снизу; полярный флип
+          // поддержки в сопротивление никогда не возникал (падающий тест
+          // задачи 2). Настройка конвенции, книжный смысл сохранён.
+          if (polRole === 'resistance'
+                ? c.close >= band.lo && c.close <= band.hi
+                : c.close < band.lo) {
             returnIdx = i; break;
           }
         }
@@ -523,6 +548,34 @@ export class ZoneVoter {
       return { held: lastHolds, reBreak, revertToOriginal: false };
     };
 
+    // F2/N4 (настройка проекта, не из книг): собственный подтверждённый пробой
+    // полосы. Приоритет — ПЕРЕСЧЁТ по собственной полосе z.bookBand строго от
+    // её startCheckIndex (look-ahead исключён, ЗГ гл. 2 «только закрытия после
+    // формации»); поле bandBreakIndex из levels.dedupeZones может относиться к
+    // ДРУГОЙ полосе слитого кластера и используется только как резерв, если
+    // пересчёт ничего не нашёл. Без этого ранний чужой bbi подменял фазу
+    // «пробой → возврат → удержание» более поздней полосы (падающий тест
+    // задачи 2 «возврат снизу и удержание»).
+    const ownConfirmedBreak = (z: Zone): number => {
+      const sci = z.bookBand!.startCheckIndex ?? 0;
+      const { startCheckIndex, ...band } = z.bookBand!;
+      const role = band.role;
+      // F2/N4 (look-ahead): последний бар окна может БЫТЬ баром-формацией
+      // полосы (sci >= candles.length при урезанном окне) — его закрытие не
+      // является событием ПОСЛЕ формации, скан от sci это исключает.
+      let scan = -1;
+      for (let i = Math.max(0, sci); i < candles.length; i++) {
+        const c = candles[i];
+        if (role === 'support' && c.close < band.lo * (1 - params.breakPct)) { scan = i; break; }
+        if (role === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { scan = i; break; }
+      }
+      if (scan >= 0) return scan;
+      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0 && z.bandBreakIndex >= sci) {
+        return z.bandBreakIndex;
+      }
+      return -1;
+    };
+
     const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
 
     const routeBookZones = (
@@ -540,15 +593,10 @@ export class ZoneVoter {
         // ошибочно брался бы os+1 более поздней полосы и проверялась бы
         // расширенная объединённая граница кластера.
         let breakIdx = -1;
-        if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) {
-          breakIdx = z.bandBreakIndex;
-        } else {
-          for (let i = Math.max(0, startCheckIndex ?? 0); i < candles.length; i++) {
-            const c = candles[i];
-            if (origRole === 'support' && c.close < band.lo * (1 - params.breakPct)) { breakIdx = i; break; }
-            if (origRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { breakIdx = i; break; }
-          }
-        }
+        // F2/N4: приоритет — собственный пересчёт от startCheckIndex полосы
+        // (см. ownConfirmedBreak); чужой ранний bandBreakIndex кластера больше
+        // не подменяет фазу «пробой → возврат → удержание» этой полосы.
+        breakIdx = ownConfirmedBreak(z);
         if (breakIdx < 0) { alive.push(z); issued.push(z); continue; }
         const polRole: 'support' | 'resistance' = origRole === 'support' ? 'resistance' : 'support';
         // F2 (ЗГ гл. 2 — «пока цены закрытия держатся выше поддержки, она
