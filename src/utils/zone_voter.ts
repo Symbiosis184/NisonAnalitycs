@@ -395,11 +395,6 @@ export class ZoneVoter {
       });
       return dominated;
     };
-    const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
-
-    const bookSup = dedupeLinked(bookSupRaw);
-    const bookRes = dedupeLinked(bookResRaw);
-
     /**
      * Хронология полярности для книжной полосы: после индекса пробоя нужен
      * возврат к полосе и удержание её с той стороны (для пробитой поддержки —
@@ -450,8 +445,8 @@ export class ZoneVoter {
      */
     const polarityStatus = (
       band: BookBand, breakIdx: number, polRole: 'support' | 'resistance',
-    ): { held: boolean; reBreak: boolean } => {
-      if (lastCandle === undefined) return { held: false, reBreak: false };
+    ): { held: boolean; reBreak: boolean; revertToOriginal: boolean } => {
+      if (lastCandle === undefined) return { held: false, reBreak: false, revertToOriginal: false };
       const lastHolds = polRole === 'support'
         ? lastCandle.close >= band.lo * (1 - params.breakPct)
         : lastCandle.close <= band.hi * (1 + params.breakPct);
@@ -464,7 +459,7 @@ export class ZoneVoter {
           if (c.high >= band.lo && c.low <= band.hi && c.close < band.lo) { returnIdx = i; break; }
         }
       }
-      if (returnIdx < 0) return { held: false, reBreak: false };
+      if (returnIdx < 0) return { held: false, reBreak: false, revertToOriginal: false };
       // F2 (минимум по приёмке): последнее закрытие обязано удерживать новую
       // роль. Если это НЕ так, но возврат был — разрешаем ОБРАТНЫЙ флип
       // (полное решение F2, ЯС гл. 11 — «полярность симметрична», ЗГ гл. 2 —
@@ -534,6 +529,14 @@ export class ZoneVoter {
             ...z,
             reasons: [...z.reasons, `полярность: книжная полоса ${origRole === 'support' ? 'поддержки' : 'сопротивления'} пробита по закрытию → ${polRole === 'support' ? 'поддержка' : 'сопротивление'} (ЯС гл. 11)`],
           });
+        } else if (st.revertToOriginal) {
+          // F2 полное решение (ЯС гл. 11 — «полярность симметрична»): возврат
+          // к полосе был, но последнее закрытие ушло на сторону ИСХОДНОЙ роли
+          // (пример приёмки: поддержка [99…100.6] пробита close=98.5, возврат
+          // снизу удержан, затем close=101.5 → как сопротивление зона НЕ
+          // выдаётся; как поддержка она жива снова). Зона возвращается в
+          // исходную корзину без полярной метки.
+          alive.push(z);
         }
         // Иначе: пробита без подтверждённого удержания новой роли последним
         // закрытием — зона не выдаётся ни в одной роли. ЗГ гл. 2 говорит о
@@ -546,6 +549,12 @@ export class ZoneVoter {
         // приведён в соответствие с кодом).
       }
     };
+
+
+    const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
+
+    const bookSup = dedupeLinked(bookSupRaw);
+    const bookRes = dedupeLinked(bookResRaw);
 
     const bookSupportAlive: Zone[] = [];
     const bookResistanceAlive: Zone[] = [];
@@ -1070,21 +1079,14 @@ export class ZoneVoter {
     const startIdx = candles.length - lookback;
     const win = candles.slice(startIdx);
 
-    for (const wb of ZoneVoter.bookLongBodyBands(win, params)) {
+    for (const b of ZoneVoter.bookLongBodyBands(win, params)) {
       // F1 (ЗГ гл. 2): полоса строится ТОЛЬКО по книжному гейту (тело >= 3x
       // тела предыдущей свечи). Дополнительные проектные фильтры «книжную»
       // свечу не просеивают: ЗГ гл. 4 — «стандартные параметры свечных моделей
       // должны служить лишь общим ориентиром».
-      // Инженерная защита (НЕ из книг, настройка проекта): полоса баров с
-      // ТЕНЬЮ больше тела (low/mid < open/close для белой, mid/high >
-      // open/close для чёрной) почти наверняка является частью импульсного
-      // бара (гап-разрыв, high/low климакса), а не самостоятельным уровнем
-      // поддержки — такие полосы в зоны не превращаем. Без этого фильтра на
-      // реальных данных каждая длинная свеча порождает 5–10 «зон» внутри
-      // собственной тени, что противоречит рис. 2.11 (зона = ОТКАТ к середине
-      // или основанию ПРЕДЫДУЩЕЙ длинной свечи, а не её тень).
-      if (wb.shadowOnly) continue;
-      const b = { ...wb, index: startIdx + wb.index };
+      // b.index — ЛОКАЛЬНЫЙ индекс окна win; все индексы ниже (startCheckIndex,
+      // bandBreakIndex) тоже локальны для win и согласованы со сканами,
+      // работающими по win (ownBreakIdx/coveredByEarlierBand/routeBookZones).
       const c = win[b.index]!;
       {
         // Полоса берётся из ЕДИНОГО источника (N1): lo/hi уже книжные
@@ -1094,6 +1096,13 @@ export class ZoneVoter {
         // по закрытию (задача 2, ЗГ гл. 2 — «пока цены закрытия держатся выше
         // поддержки, она остается в силе»).
         const startCheckIndex = b.index + 1;
+        // F6 / N4-конвенция: bandBreakIndex хранится ОТНОСИТЕЛЬНО массива
+        // candles, передаваемого в collect() (как в addWindowLevels), а не
+        // локально для окна win. Иначе после сдвига окна индексы фаз
+        // «пробой → возврат → удержание» в routeBookZones/polarityStatus
+        // (сканирующих полный массив) рассинхронизируются и легитимный
+        // полярный флип теряется. Настройка конвенции, не из книг.
+        const gi = (li: number): number => startIdx + li;
         if (c.isBullish) {
           // Книжная полоса [c.low … mid] с ролью «поддержка» — задаётся ИСТОЧНИКОМ,
           // а не позицией цены (задача 3). Метка исправлена: раньше было
@@ -1106,12 +1115,12 @@ export class ZoneVoter {
             c.time, params.tolerance, 1,
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
-              startCheckIndex, bookBand: { lo, hi, role: 'support' },
+              startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'support' },
               // Собственный подтверждённый пробой: индекс ПЕРВОГО закрытия за
               // дальней границей СВОЕЙ полосы, а не os+1 кластера.
               bandBreakIndex: (() => {
                 const bi = firstOwnBreakIndex(win, [{ lo, hi, role: 'support' as const }], startCheckIndex, params.breakPct);
-                return bi >= 0 ? bi : undefined;
+                return bi >= 0 ? gi(bi) : undefined;
               })(),
               // Проектное решение: книжная полоса длинного тела не сливается со
               // свинг-кластерами — иначе её геометрия [low…mid] теряется.
@@ -1127,10 +1136,10 @@ export class ZoneVoter {
             c.time, params.tolerance, 1,
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
-              startCheckIndex, bookBand: { lo, hi, role: 'resistance' },
+              startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'resistance' },
               bandBreakIndex: (() => {
                 const bi = firstOwnBreakIndex(win, [{ lo, hi, role: 'resistance' as const }], startCheckIndex, params.breakPct);
-                return bi >= 0 ? bi : undefined;
+                return bi >= 0 ? gi(bi) : undefined;
               })(),
               keepSeparate: true,
             },
@@ -1270,7 +1279,15 @@ export class ZoneVoter {
       // маршрутизации полярности используется индекс ПЕРВОГО закрытия за
       // СВОЕЙ дальней границей, а не os+1 / расширенная граница кластера).
       const ownBand: BookBandGeom = { lo: gap.bottom, hi: gap.top, role: isUp ? 'support' : 'resistance' };
-      const bandBreakIndex = firstOwnBreakIndex(candles, [ownBand], Math.max(0, gapBarIdx), breakPct);
+      // Индекс начала проверки — бар, СЛЕДУЮЩИЙ за открывшим гэп (само закрытие
+      // бара-открывателя формирует окно и не может быть его пробоем; ЗГ гл. 3 —
+      // прорыв только по ЗАКРЫТИЮ после формирования окна). Раньше скан
+      // начинался с gapBarIdx и первое же закрытие (самый бар гэпа) ложно
+      // засчитывалось как «подтверждённый пробой», из-за чего живое окно
+      // ошибочно уходило в инвалидацию/полярность. Настройка конвенции
+      // (согласована с addLongBodyLevels: startCheckIndex = b.index + 1).
+      const checkFrom = Math.max(0, gapBarIdx + 1);
+      const bandBreakIndex = firstOwnBreakIndex(candles, [ownBand], checkFrom, breakPct);
       addLevelToMap(
         target,
         level,
