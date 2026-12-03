@@ -368,8 +368,22 @@ export class ZoneVoter {
       // живая зона окна не должна удаляться из своей корзины из-за чужой
       // полосы противоположного направления.
       const allBook = z.bookBand.role === 'support' ? bookSupRaw : bookResRaw;
+      // N2/F2-согласование: подавление «связанным более ранним пробоем» допустимо
+      // только если ранняя полоса действительно ЖИВАЯ в своей исходной роли.
+      // Если она была пробита и ушла во флип (полярность ЯС гл. 11), её старый
+      // индекс закрытия не является актуальным фактом — иначе легитимный
+      // полярный флип терялся бы вместе с зоной (полоса скрыта И зона
+      // подавлена → уровень пропадал из обеих корзин). Настройка проекта.
+      const issuedSet = new Set<Zone>([
+        ...(z.bookBand.role === 'support'
+          ? [...bookSupportAlive, ...bookSupportFlipped]
+          : [...bookResistanceAlive, ...bookResistanceFlipped]),
+      ]);
       let dominated = false;
       allBook.forEach((o) => {
+        // Подавление допускается только полосой, реально присутствующей в
+        // выдаче (живая или флипнутая) — см. комментарий N2/F2 выше.
+        if (!issuedSet.has(o)) return;
         if (o === z || !o.bookBand) return;
         // Подавлять можно только ПОЛНОСТЬЮ накрытую полосу: если дальняя
         // граница z лежит ВНЕ чужой полосы, закрытие за неё — самостоятельный
@@ -395,42 +409,6 @@ export class ZoneVoter {
       });
       return dominated;
     };
-    /**
-     * Хронология полярности для книжной полосы: после индекса пробоя нужен
-     * возврат к полосе и удержание её с той стороны (для пробитой поддержки —
-     * цена сверху: high касается зоны, close остаётся выше дальней границы;
-     * зеркально для сопротивления).
-     * F2 (ЗГ гл. 2 — «пока цены закрытия держатся выше поддержки, она остается
-     * в силе»): ПОСЛЕДНЕЕ закрытие также обязано быть на стороне новой роли, в
-     * той же конвенции дальней границы, что и скан пробоя:
-     *   поддержка → lastClose >= band.lo*(1-breakPct);
-     *   сопротивление → lastClose <= band.hi*(1+breakPct).
-     * Проверка выполняется здесь (в коде), а не только в комментарии — раньше
-     * комментарий обещал её, но тело функции проверяло лишь бары возврата.
-     */
-    const polarityReturnHeld = (
-      band: BookBand, breakIdx: number, polRole: 'support' | 'resistance',
-    ): boolean => {
-      if (lastCandle === undefined) return false;
-      for (let i = breakIdx + 1; i < candles.length; i++) {
-        const c = candles[i];
-        if (polRole === 'support') {
-          // Возврат к полосе сверху и удержание закрытием ВЫШЕ верхней границы
-          // полосы (hi). Конвенция «за край полосы», а не «за дальнюю границу
-          // с допуском breakPct»: при пробитой поддержке band.lo — уже
-          // подтверждённый уровень пробоя, требовать от возврата запаса в
-          // breakPct означало бы ждать закрытия за уровнем, который сам триггер
-          // флипа (ЗГ гл. 2: «пока цены закрытия держатся выше поддержки, она
-          // остается в силе» — достаточно держаться выше). Настройка проекта.
-          if (c.high >= band.lo && c.low <= band.hi && c.close > band.hi) return true;
-        } else {
-          // Зеркально: возврат снизу, close ниже lo полосы.
-          if (c.high >= band.lo && c.low <= band.hi && c.close < band.lo) return true;
-        }
-      }
-      return false;
-    };
-
     /**
      * F2 (полное решение): re-break — ЗАКРЫТИЕ за дальней границей полосы
      * ПОСЛЕ бара возврата/удержания (скан строго от returnIdx+1 — бар возврата
@@ -488,6 +466,11 @@ export class ZoneVoter {
       }
       return { held: lastHolds, reBreak, revertToOriginal: false };
     };
+
+    const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
+
+    const bookSup = dedupeLinked(bookSupRaw);
+    const bookRes = dedupeLinked(bookResRaw);
 
     const routeBookZones = (
       raw: Zone[], origRole: 'support' | 'resistance',
@@ -550,11 +533,6 @@ export class ZoneVoter {
       }
     };
 
-
-    const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
-
-    const bookSup = dedupeLinked(bookSupRaw);
-    const bookRes = dedupeLinked(bookResRaw);
 
     const bookSupportAlive: Zone[] = [];
     const bookResistanceAlive: Zone[] = [];
@@ -1084,9 +1062,14 @@ export class ZoneVoter {
       // тела предыдущей свечи). Дополнительные проектные фильтры «книжную»
       // свечу не просеивают: ЗГ гл. 4 — «стандартные параметры свечных моделей
       // должны служить лишь общим ориентиром».
+      // Исключение (НЕ из книг, настройка проекта): полосы, целиком уходящие в
+      // нижнюю/верхнюю тень (shadowOnly), зоной НЕ выдаются — они также
+      // исключаются из списка подавления (N1: единый источник для зон и для
+      // suppression). См. bookLongBodyBands.
       // b.index — ЛОКАЛЬНЫЙ индекс окна win; все индексы ниже (startCheckIndex,
       // bandBreakIndex) тоже локальны для win и согласованы со сканами,
       // работающими по win (ownBreakIdx/coveredByEarlierBand/routeBookZones).
+      if (b.shadowOnly) continue;
       const c = win[b.index]!;
       {
         // Полоса берётся из ЕДИНОГО источника (N1): lo/hi уже книжные
@@ -1117,10 +1100,15 @@ export class ZoneVoter {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
               startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'support' },
               // Собственный подтверждённый пробой: индекс ПЕРВОГО закрытия за
-              // дальней границей СВОЕЙ полосы, а не os+1 кластера.
+              // дальней границей СВОЕЙ полосы, а не os+1 кластера. N4: скан идёт
+              // по ПОЛНОМУ массиву candles в конвенции gi()-индексов (как у окон),
+              // но НЕ раньше конца бара-предшественника (prevEnd) — закрытие ДО
+              // формации полосы пробоем не считается (look-ahead устранён).
               bandBreakIndex: (() => {
-                const bi = firstOwnBreakIndex(win, [{ lo, hi, role: 'support' as const }], startCheckIndex, params.breakPct);
-                return bi >= 0 ? gi(bi) : undefined;
+                const prevEnd = Math.max(0, gi(b.index)); // close бара i>=b.index+1 — первый кандидат
+                const from = Math.max(gi(startCheckIndex), prevEnd + 1);
+                const bi = firstOwnBreakIndex(candles, [{ lo, hi, role: 'support' as const }], from, params.breakPct);
+                return bi >= 0 ? bi : undefined;
               })(),
               // Проектное решение: книжная полоса длинного тела не сливается со
               // свинг-кластерами — иначе её геометрия [low…mid] теряется.
@@ -1138,8 +1126,12 @@ export class ZoneVoter {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
               startCheckIndex: gi(startCheckIndex), bookBand: { lo, hi, role: 'resistance' },
               bandBreakIndex: (() => {
-                const bi = firstOwnBreakIndex(win, [{ lo, hi, role: 'resistance' as const }], startCheckIndex, params.breakPct);
-                return bi >= 0 ? gi(bi) : undefined;
+                // N4: см. ветку поддержки — скан по полному массиву, не раньше
+                // конца бара-предшественника (нет look-ahead).
+                const prevEnd = Math.max(0, gi(b.index));
+                const from = Math.max(gi(startCheckIndex), prevEnd + 1);
+                const bi = firstOwnBreakIndex(candles, [{ lo, hi, role: 'resistance' as const }], from, params.breakPct);
+                return bi >= 0 ? bi : undefined;
               })(),
               keepSeparate: true,
             },
@@ -1206,9 +1198,6 @@ export class ZoneVoter {
   ) {
     if (candles.length < 20) return;
 
-    // Книжные уровни коррекции: только 38/50/62% (округления 38.2/61.8 допустимы).
-    const fibRatios = [0.382, 0.5, 0.618];
-
     // Операционализация (не из книг): последние два экстремума свинг-детектора.
     const swings = findSwings(candles, Math.min(params.lookback, candles.length), params.swingSpan);
     if (swings.length < 2) return;
@@ -1217,12 +1206,37 @@ export class ZoneVoter {
     if (a.type === b.type) return; // нужен направленный импульс low→high или high→low
 
     const isUpImpulse = a.type === 'low' && b.type === 'high';
-    const impulseLow = Math.min(a.level, b.level);
-    const impulseHigh = Math.max(a.level, b.level);
+    this.addFibonacciLevelsFromImpulse(
+      {
+        impulseLow: Math.min(a.level, b.level),
+        impulseHigh: Math.max(a.level, b.level),
+        isUpImpulse,
+        lastTime: candles[candles.length - 1]?.time ?? 0,
+      },
+      supMap,
+      resMap,
+      params,
+    );
+  }
+
+  /**
+   * F4 (ЯС гл. 12): уровни коррекции от КОНЕЧНОЙ точки импульса.
+   * Вынесено в отдельный метод — единая формула для продакшена и приёмочных
+   * книжных фикстур (тесты сверяют пару «уровень ↔ метка» на 38/62).
+   */
+  private static addFibonacciLevelsFromImpulse(
+    impulse: { impulseLow: number; impulseHigh: number; isUpImpulse: boolean; lastTime?: number },
+    supMap: Map<number, ZoneClusterData>,
+    resMap: Map<number, ZoneClusterData>,
+    params: Pick<ZoneParams, 'tolerance'>,
+  ) {
+    // Книжные уровни коррекции: только 38/50/62% (округления 38.2/61.8 допустимы).
+    const fibRatios = [0.382, 0.5, 0.618];
+    const { impulseLow, impulseHigh, isUpImpulse } = impulse;
     const range = impulseHigh - impulseLow;
     if (!(range > 0)) return;
 
-    const lastTime = candles[candles.length - 1]?.time ?? 0;
+    const lastTime = impulse.lastTime ?? 0;
     const dirTag = isUpImpulse ? 'подъём' : 'спад';
 
     for (const ratio of fibRatios) {
