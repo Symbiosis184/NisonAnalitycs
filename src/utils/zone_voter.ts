@@ -276,7 +276,7 @@ export class ZoneVoter {
 
     // 8. Нисон: окно — будущая зона поддержки/сопротивления. Сохраняем его
     // фактические границы; закрытие за дальней границей отменяет сценарий.
-    this.addWindowLevels(candles, supMap, resMap, params.tolerance, market);
+    this.addWindowLevels(candles, supMap, resMap, params.tolerance, market, params.breakPct);
 
     // 9. ЗАДАЧА 8 (по умолчанию выключена): дожи как зоны S/R вблизи значимых
     // вершин/оснований (ЯС гл. 8, рис. 8.17–8.18; ЗГ гл. 2, рис. 2.37).
@@ -355,7 +355,13 @@ export class ZoneVoter {
         zi = firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
       }
       if (zi < 0) return false;
-      const allBook = [...bookSupRaw, ...bookResRaw];
+      // Подавление допускается только внутри ОДНОЙ корзины (support/role).
+      // Полоса противоположной роли с более ранним собственным закрытием —
+      // это ДРУГОЙ факт пробоя (например, окно вниз [100.5…102] пробито
+      // вверх bar'ом 23, а long-body полоса поддержки пробита вниз позже):
+      // живая зона окна не должна удаляться из своей корзины из-за чужой
+      // полосы противоположного направления.
+      const allBook = z.bookBand.role === 'support' ? bookSupRaw : bookResRaw;
       let dominated = false;
       allBook.forEach((o) => {
         if (o === z || !o.bookBand) return;
@@ -920,6 +926,12 @@ export class ZoneVoter {
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
               startCheckIndex, bookBand: { lo, hi, role: 'support' },
+              // Собственный подтверждённый пробой: индекс ПЕРВОГО закрытия за
+              // дальней границей СВОЕЙ полосы, а не os+1 кластера.
+              bandBreakIndex: (() => {
+                const bi = firstOwnBreakIndex(candles, [{ lo, hi, role: 'support' as const }], startCheckIndex, params.breakPct);
+                return bi >= 0 ? bi : undefined;
+              })(),
               // Проектное решение: книжная полоса длинного тела не сливается со
               // свинг-кластерами — иначе её геометрия [low…mid] теряется.
               keepSeparate: true,
@@ -935,6 +947,10 @@ export class ZoneVoter {
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
               startCheckIndex, bookBand: { lo, hi, role: 'resistance' },
+              bandBreakIndex: (() => {
+                const bi = firstOwnBreakIndex(candles, [{ lo, hi, role: 'resistance' as const }], startCheckIndex, params.breakPct);
+                return bi >= 0 ? bi : undefined;
+              })(),
               keepSeparate: true,
             },
           );
@@ -1040,6 +1056,7 @@ export class ZoneVoter {
     resMap: Map<number, ZoneClusterData>,
     tolerance: number,
     market: ZoneMarket,
+    breakPct: number,
   ): void {
     for (const gap of detectGaps(candles, market)) {
       if (gap.broken) continue;
@@ -1051,7 +1068,15 @@ export class ZoneVoter {
       // (вверх → поддержка, вниз → сопротивление; ЯС гл. 7). startCheckIndex —
       // бар, следующий за открывшим гэп (candle.time == gap.time), с него
       // считается подтверждённый пробой (закрытие за дальней границей).
-      const startCheckIdx = candles.findIndex((c) => c.time === gap.time);
+      // Индекс бара, ОТКРЫВШЕГО гэп: с него начинается проверка собственного
+      // закрытия за дальней границей (старое os+1 ошибочно исключало бар
+      // открытия — например, close=99 уже ниже lo=100.5 окна вниз).
+      const gapBarIdx = candles.findIndex((c) => c.time === gap.time);
+      // Собственный подтверждённый пробой полосы (для связанных пробоев и
+      // маршрутизации полярности используется индекс ПЕРВОГО закрытия за
+      // СВОЕЙ дальней границей, а не os+1 / расширенная граница кластера).
+      const ownBand = { lo: gap.bottom, hi: gap.top, role: (isUp ? 'support' : 'resistance') as const };
+      const bandBreakIndex = firstOwnBreakIndex(candles, [ownBand], Math.max(0, gapBarIdx), breakPct);
       addLevelToMap(
         target,
         level,
@@ -1061,8 +1086,9 @@ export class ZoneVoter {
         1,
         {
           source: 'window', halfWidth, formedAt: gap.time,
-          startCheckIndex: startCheckIdx >= 0 ? startCheckIdx + 1 : 0,
-          bookBand: { lo: gap.bottom, hi: gap.top, role: isUp ? 'support' : 'resistance' },
+          startCheckIndex: gapBarIdx >= 0 ? gapBarIdx : 0,
+          bookBand: ownBand,
+          bandBreakIndex: bandBreakIndex >= 0 ? bandBreakIndex : undefined,
         },
       );
     }
