@@ -198,6 +198,12 @@ export function addLevelToMap(
     if (options.bandBreakIndex !== undefined && data.bandBreakIndex === undefined) {
       data.bandBreakIndex = options.bandBreakIndex;
     }
+    // F2 (приведение комментария в соответствие с кодом): bandBreakIndex
+    // ДОЛЖЕН соответствовать сохранённой bookBand. Если bookBand уже занята
+    // другой полосой, а новая опция приносит собственный bandBreakIndex для
+    // ЧУЖОЙ полосы — не перезаписывать: чужой индекс относительно нашей полосы
+    // дал бы фазы «пробой → возврат» вразнобой (маршрутизация потеряла бы
+    // легитимный полярный флип). Настройка проекта.
     // ЗАДАЧА 9: накопление относительного объёма касаний (формула — проектная).
     if (options.touchVolumeSum !== undefined) {
       data.touchVolumeSum = (data.touchVolumeSum ?? 0) + options.touchVolumeSum;

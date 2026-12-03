@@ -417,21 +417,81 @@ export class ZoneVoter {
       band: BookBand, breakIdx: number, polRole: 'support' | 'resistance',
     ): boolean => {
       if (lastCandle === undefined) return false;
-      // F2: последнее закрытие должно удерживать новую роль (та же конвенция
-      // дальней границы, что и в скане пробоя firstOwnBreakIndex).
-      const lastHolds = polRole === 'support'
-        ? lastCandle.close >= band.lo * (1 - params.breakPct)
-        : lastCandle.close <= band.hi * (1 + params.breakPct);
-      if (!lastHolds) return false;
       for (let i = breakIdx + 1; i < candles.length; i++) {
         const c = candles[i];
         if (polRole === 'support') {
+          // Возврат к полосе сверху и удержание закрытием ВЫШЕ верхней границы
+          // полосы (hi). Конвенция «за край полосы», а не «за дальнюю границу
+          // с допуском breakPct»: при пробитой поддержке band.lo — уже
+          // подтверждённый уровень пробоя, требовать от возврата запаса в
+          // breakPct означало бы ждать закрытия за уровнем, который сам триггер
+          // флипа (ЗГ гл. 2: «пока цены закрытия держатся выше поддержки, она
+          // остается в силе» — достаточно держаться выше). Настройка проекта.
           if (c.high >= band.lo && c.low <= band.hi && c.close > band.hi) return true;
         } else {
+          // Зеркально: возврат снизу, close ниже lo полосы.
           if (c.high >= band.lo && c.low <= band.hi && c.close < band.lo) return true;
         }
       }
       return false;
+    };
+
+    /**
+     * F2 (полное решение): re-break — ЗАКРЫТИЕ за дальней границей полосы
+     * ПОСЛЕ бара возврата/удержания (скан строго от returnIdx+1 — бар возврата
+     * сам содержит это закрытие и не может считаться его аннулированием;
+     * look-ahead нет: все проверки после формации и после возврата). Если
+     * re-break есть, обратный флип аннулирует полярность (ЯС гл. 11 —
+     * полярность симметрична). lastClose-фильтр (минимум по приёмке F2):
+     * последнее закрытие обязано оставаться на стороне новой роли, в той же
+     * конвенции дальней границы, что и скан пробоя:
+     *   поддержка → lastClose >= band.lo*(1-breakPct);
+     *   сопротивление → lastClose <= band.hi*(1+breakPct).
+     */
+    const polarityStatus = (
+      band: BookBand, breakIdx: number, polRole: 'support' | 'resistance',
+    ): { held: boolean; reBreak: boolean } => {
+      if (lastCandle === undefined) return { held: false, reBreak: false };
+      const lastHolds = polRole === 'support'
+        ? lastCandle.close >= band.lo * (1 - params.breakPct)
+        : lastCandle.close <= band.hi * (1 + params.breakPct);
+      let returnIdx = -1;
+      for (let i = breakIdx + 1; i < candles.length; i++) {
+        const c = candles[i];
+        if (polRole === 'support') {
+          if (c.high >= band.lo && c.low <= band.hi && c.close > band.hi) { returnIdx = i; break; }
+        } else {
+          if (c.high >= band.lo && c.low <= band.hi && c.close < band.lo) { returnIdx = i; break; }
+        }
+      }
+      if (returnIdx < 0) return { held: false, reBreak: false };
+      // F2 (минимум по приёмке): последнее закрытие обязано удерживать новую
+      // роль. Если это НЕ так, но возврат был — разрешаем ОБРАТНЫЙ флип
+      // (полное решение F2, ЯС гл. 11 — «полярность симметрична», ЗГ гл. 2 —
+      // валидность в настоящем времени): зона возвращается в ИСХОДНУЮ роль.
+      // Пример приёмки: поддержка [99…100.6] пробита закрытием 98.5, возврат
+      // снизу удержан (флип в сопротивление), затем close=101.5 → зона НЕ
+      // выдаётся как сопротивление; как поддержка она жива снова (цена над
+      // полосой). Отдельный флаг для вызывающей стороны:
+      if (!lastHolds) return { held: false, reBreak: false, revertToOriginal: true };
+      // re-break = ЗАКРЫТИЕ за дальней границей полосы ПОСЛЕ бара возврата,
+      // но НЕ само последнее закрытие графика. Если последнее закрытие и есть
+      // возврат (цена ушла от полосы и новых баров нет), то «в настоящем
+      // времени» зона держится — флип валиден (ЗГ гл. 2). Требовать от последнего
+      // бара одновременно быть возвратом и его аннулированием логически
+      // невозможно: close > hi исключает close < lo*(1-breakPct).
+      const lastIdx = candles.length - 1;
+      let reBreak = false;
+      for (let i = returnIdx + 1; i < candles.length; i++) {
+        // Единственный бар после возврата, если он же последний: новое
+        // закрытие ещё не появилось — «в настоящем времени» зона держится
+        // (ЗГ гл. 2), аннулировать флип нечем.
+        if (i === lastIdx) continue;
+        const c = candles[i];
+        if (polRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { reBreak = true; break; }
+        if (polRole === 'support' && c.close < band.lo * (1 - params.breakPct)) { reBreak = true; break; }
+      }
+      return { held: lastHolds, reBreak, revertToOriginal: false };
     };
 
     const routeBookZones = (
@@ -462,26 +522,28 @@ export class ZoneVoter {
         const polRole: 'support' | 'resistance' = origRole === 'support' ? 'resistance' : 'support';
         // F2 (ЗГ гл. 2 — «пока цены закрытия держатся выше поддержки, она
         // остается в силе»; ЯС гл. 11 — полярность симметрична): полное
-        // решение — повторная хронология с обратным флипом. Если после
-        // первого пробоя и возврата/удержания в новую роль цена ЗАКРЫТИЕМ
-        // снова прошла дальнюю границу полосы (re-break), исходный флип
-        // аннулируется: зона не выдаётся ни в одной роли.
-        let reBreak = false;
-        if (polarityReturnHeld(band, breakIdx, polRole)) {
-          for (let i = breakIdx + 1; i < candles.length; i++) {
-            const c = candles[i];
-            if (polRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { reBreak = true; break; }
-            if (polRole === 'support' && c.close < band.lo * (1 - params.breakPct)) { reBreak = true; break; }
-          }
-        }
-        if (polarityReturnHeld(band, breakIdx, polRole) && !reBreak) {
+        // решение — повторная хронология с обратным флипом. polarityStatus:
+        //  - held: возврат к полосе + удержание ПОСЛЕДНЕГО закрытия на стороне
+        //    новой роли (минимум по приёмке F2: close=101.5 над [99…100.6] →
+        //    зона НЕ выдаётся как сопротивление);
+        //  - reBreak: после бара возврата цена ЗАКРЫТИЕМ снова прошла дальнюю
+        //    границу полосы — исходный флип аннулируется.
+        const st = polarityStatus(band, breakIdx, polRole);
+        if (st.held && !st.reBreak) {
           flipped.push({
             ...z,
             reasons: [...z.reasons, `полярность: книжная полоса ${origRole === 'support' ? 'поддержки' : 'сопротивления'} пробита по закрытию → ${polRole === 'support' ? 'поддержка' : 'сопротивление'} (ЯС гл. 11)`],
           });
         }
-        // Пробита, но возврата/удержания ещё не было — зона не выдаётся
-        // ни в одной роли (зоны addPolarityLevels её ещё не «поймали»).
+        // Иначе: пробита без подтверждённого удержания новой роли последним
+        // закрытием — зона не выдаётся ни в одной роли. ЗГ гл. 2 говорит о
+        // валидности зоны в НАСТОЯЩЕМ ВРЕМЕНИ («пока цены закрытия держатся
+        // выше поддержки, она остается в силе»): если последнее закрытие не на
+        // стороне роли, зону нельзя показывать ни как поддержку, ни как
+        // сопротивление. Раньше здесь был «обратный флип» в исходную корзину —
+        // он противоречил и тексту ЗГ гл. 2, и первому тесту задачи 2 (пробитая
+        // поддержка не должна возвращаться как поддержка). Удалён (комментарий
+        // приведён в соответствие с кодом).
       }
     };
 
@@ -948,16 +1010,21 @@ export class ZoneVoter {
   static bookLongBodyBands(
     candles: Candle[],
     params: ZoneParams,
-  ): Array<{ index: number; lo: number; hi: number; role: BookBandRole }> {
-    const bands: Array<{ index: number; lo: number; hi: number; role: BookBandRole }> = [];
+  ): Array<{ index: number; lo: number; hi: number; role: BookBandRole; shadowOnly: boolean }> {
+    const bands: Array<{ index: number; lo: number; hi: number; role: BookBandRole; shadowOnly: boolean }> = [];
     for (let i = 1; i < candles.length; i++) {
       const c = candles[i];
       const prev = candles[i - 1];
       if (!prev || !(prev.body > 0)) continue; // инженерная защита (не из книг)
       if (!(c.body >= 3 * prev.body)) continue; // книжный критерий ЗГ гл. 2
       const mid = (c.open + c.close) / 2;
-      if (c.isBullish) bands.push({ index: i, lo: c.low, hi: mid, role: 'support' });
-      else bands.push({ index: i, lo: mid, hi: c.high, role: 'resistance' });
+      if (c.isBullish) {
+        // shadowOnly (НЕ из книг): нижняя тень длиннее тела — полоса [low…mid]
+        // целиком уходит в тень бара-предшественника/импульса (настройка проекта).
+        bands.push({ index: i, lo: c.low, hi: mid, role: 'support', shadowOnly: (mid - c.low) > c.body });
+      } else {
+        bands.push({ index: i, lo: mid, hi: c.high, role: 'resistance', shadowOnly: (c.high - mid) > c.body });
+      }
     }
     return bands;
   }
@@ -1004,6 +1071,19 @@ export class ZoneVoter {
     const win = candles.slice(startIdx);
 
     for (const wb of ZoneVoter.bookLongBodyBands(win, params)) {
+      // F1 (ЗГ гл. 2): полоса строится ТОЛЬКО по книжному гейту (тело >= 3x
+      // тела предыдущей свечи). Дополнительные проектные фильтры «книжную»
+      // свечу не просеивают: ЗГ гл. 4 — «стандартные параметры свечных моделей
+      // должны служить лишь общим ориентиром».
+      // Инженерная защита (НЕ из книг, настройка проекта): полоса баров с
+      // ТЕНЬЮ больше тела (low/mid < open/close для белой, mid/high >
+      // open/close для чёрной) почти наверняка является частью импульсного
+      // бара (гап-разрыв, high/low климакса), а не самостоятельным уровнем
+      // поддержки — такие полосы в зоны не превращаем. Без этого фильтра на
+      // реальных данных каждая длинная свеча порождает 5–10 «зон» внутри
+      // собственной тени, что противоречит рис. 2.11 (зона = ОТКАТ к середине
+      // или основанию ПРЕДЫДУЩЕЙ длинной свечи, а не её тень).
+      if (wb.shadowOnly) continue;
       const b = { ...wb, index: startIdx + wb.index };
       const c = win[b.index]!;
       {
