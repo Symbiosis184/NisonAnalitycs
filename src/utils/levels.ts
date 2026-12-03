@@ -60,6 +60,35 @@ export type BookBandRole = 'support' | 'resistance';
  */
 export interface BookBandGeom { lo: number; hi: number; role: BookBandRole }
 
+/**
+ * Индекс ПЕРВОГО собственного закрытия полосы за её дальней границей.
+ * Используется при слиянии перекрывающихся книжных полос (dedupeZones):
+ * для связанного пробоя считается собственное закрытие каждой полосы, а не
+ * позиция относительно объединённой (расширенной) границы. Возвращает -1,
+ * если ни одна полоса не пробита.
+ */
+export function firstOwnBreakIndex(
+  candles: Array<{ close: number }>,
+  bands: BookBandGeom[],
+  fromIdx: number,
+  breakPct: number,
+): number {
+  let best = -1;
+  for (const band of bands) {
+    for (let i = Math.max(0, fromIdx); i < candles.length; i++) {
+      const c = candles[i];
+      const broken = band.role === 'support'
+        ? c.close < band.lo * (1 - breakPct)
+        : c.close > band.hi * (1 + breakPct);
+      if (broken) {
+        if (best < 0 || i < best) best = i;
+        break;
+      }
+    }
+  }
+  return best;
+}
+
 export interface ZoneClusterData {
   reasons: string[];
   touches: number;
@@ -74,6 +103,14 @@ export interface ZoneClusterData {
   startCheckIndex?: number;
   /** Книжная геометрия полосы (long-body/window) + изначальная роль. */
   bookBand?: BookBandGeom;
+  /**
+   * Индекс бара ПЕРВОГО СОБСТВЕННОГО закрытия одной из исходных полос за её
+   * дальней границей (вычисляется в dedupeZones при слиянии перекрывающихся
+   * книжных полос). Нужен, чтобы для связанного пробоя не использовался
+   * startCheckIndex=os+1 более поздней полосы и не проверялась расширенная
+   * объединённая граница вместо собственной границы каждой полосы.
+   */
+  bandBreakIndex?: number;
   /**
    * ЗАДАЧА 9 (ЯС гл. 11): «значимость … зависит от того, сколько раз рынок
    * безуспешно пытается ее пробить и каковы объемы торгов во время этих
@@ -208,7 +245,9 @@ export function findClusterZone(
  */
 export function dedupeZones<T extends ZoneClusterData>(
   map: Map<number, T>,
-  tolerance: number
+  tolerance: number,
+  candles?: Array<{ close: number }>,
+  breakPct = 0,
 ): void {
   if (map.size < 2) return;
   const sorted = [...map.entries()].sort((a, b) => a[0] - b[0]);
@@ -316,12 +355,23 @@ export function dedupeZones<T extends ZoneClusterData>(
           )[0].band.role;
       mergedBand = { lo, hi, role };
     }
+    // Связанный пробой для объединённой полосы: индекс ПЕРВОГО СОБСТВЕННОГО
+    // закрытия каждой исходной полосы за ЕЁ дальней границей (а не os+1 и не
+    // позиция относительно расширенной границы кластера). Полоса более ранней
+    // свечи может быть пробита раньше, чем начинается проверка более поздней
+    // перекрывающейся полосы, — этот факт теряется при min(startCheckIndex).
+    let bandBreakIndex: number | undefined;
+    if (candles && cluster.bands.length > 0) {
+      const idx = firstOwnBreakIndex(candles, cluster.bands.map((b) => b.band), 0, breakPct);
+      if (idx >= 0) bandBreakIndex = idx;
+    }
     map.set(Math.round(avg * 1e8) / 1e8, {
       ...cluster.data,
       halfWidth: cluster.data.halfWidth === undefined && coveringHalfWidth === 0
         ? undefined
         : coveringHalfWidth,
       bookBand: mergedBand,
+      bandBreakIndex,
       reasons: Array.from(new Set(cluster.data.reasons)),
     });
   }
