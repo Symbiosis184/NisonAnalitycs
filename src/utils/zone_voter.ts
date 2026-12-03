@@ -332,6 +332,15 @@ export class ZoneVoter {
     const nonBookSup = this.mapToZones(supMap, zoneHalfWidth, candles, false);
     const nonBookRes = this.mapToZones(resMap, zoneHalfWidth, candles, false);
 
+    // F2/N2: массивы маршрутизации объявляются ДО coveredByEarlierBand — этот
+    // предикат (настройка проекта) читает их содержимое на момент вызова
+    // dedupeLinked. Заполняются в routeBookZones ниже; к моменту вызова
+    // dedupeLinked они пусты, и тогда issuedSet остаётся пустым → подавление
+    // не срабатывает превентивно (консервативно). Чтобы сохранить семантику
+    // «подавлять только реально выдаваемыми полосами», предварительная
+    // маршрутизация выполняется над сырыми списками (см. ниже), а dedupeLinked
+    // вызывается уже после неё.
+
     // Связанный пробой (задача 2): если одна книжная полоса накрывает дальнюю
     // границу другой и её СОБСТВЕННОЕ подтверждённое закрытие за границу
     // случилось раньше — это один и тот же пробой уровня, а не независимые
@@ -341,6 +350,10 @@ export class ZoneVoter {
     // сопротивлении возникают дубли (уровни 100.15 и 100.29 вместо одного).
     // Индекс берётся из bandBreakIndex (первое СОБСТВЕННОЕ закрытие за своей
     // дальней границей, bar 46), а не из os+1 более поздней полосы.
+    // Множество реально выдаваемых книжных зон (заполняется после фазы 1
+    // маршрутизации, см. ниже). До заполнения — пусто → подавление не
+    // срабатывает (консервативно). Настройка проекта, не из книг.
+    let issuedSet = new Set<Zone>();
     const ownBreakIdx = (z: Zone): number => {
       if (!z.bookBand) return -1;
       if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) return z.bandBreakIndex;
@@ -374,11 +387,7 @@ export class ZoneVoter {
       // индекс закрытия не является актуальным фактом — иначе легитимный
       // полярный флип терялся бы вместе с зоной (полоса скрыта И зона
       // подавлена → уровень пропадал из обеих корзин). Настройка проекта.
-      const issuedSet = new Set<Zone>([
-        ...(z.bookBand.role === 'support'
-          ? [...bookSupportAlive, ...bookSupportFlipped]
-          : [...bookResistanceAlive, ...bookResistanceFlipped]),
-      ]);
+      // issuedSet — фактический список выданных зон (фаза 1 маршрутизации).
       let dominated = false;
       allBook.forEach((o) => {
         // Подавление допускается только полосой, реально присутствующей в
@@ -469,12 +478,9 @@ export class ZoneVoter {
 
     const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
 
-    const bookSup = dedupeLinked(bookSupRaw);
-    const bookRes = dedupeLinked(bookResRaw);
-
     const routeBookZones = (
       raw: Zone[], origRole: 'support' | 'resistance',
-      alive: Zone[], flipped: Zone[],
+      alive: Zone[], flipped: Zone[], issued: Zone[],
     ) => {
       for (const z of raw) {
         if (!z.bookBand) continue;
@@ -496,7 +502,7 @@ export class ZoneVoter {
             if (origRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { breakIdx = i; break; }
           }
         }
-        if (breakIdx < 0) { alive.push(z); continue; }
+        if (breakIdx < 0) { alive.push(z); issued.push(z); continue; }
         const polRole: 'support' | 'resistance' = origRole === 'support' ? 'resistance' : 'support';
         // F2 (ЗГ гл. 2 — «пока цены закрытия держатся выше поддержки, она
         // остается в силе»; ЯС гл. 11 — полярность симметрична): полное
@@ -508,10 +514,12 @@ export class ZoneVoter {
         //    границу полосы — исходный флип аннулируется.
         const st = polarityStatus(band, breakIdx, polRole);
         if (st.held && !st.reBreak) {
-          flipped.push({
+          const fz = {
             ...z,
             reasons: [...z.reasons, `полярность: книжная полоса ${origRole === 'support' ? 'поддержки' : 'сопротивления'} пробита по закрытию → ${polRole === 'support' ? 'поддержка' : 'сопротивление'} (ЯС гл. 11)`],
-          });
+          };
+          flipped.push(fz);
+          issued.push(fz);
         } else if (st.revertToOriginal) {
           // F2 полное решение (ЯС гл. 11 — «полярность симметрична»): возврат
           // к полосе был, но последнее закрытие ушло на сторону ИСХОДНОЙ роли
@@ -520,6 +528,7 @@ export class ZoneVoter {
           // выдаётся; как поддержка она жива снова). Зона возвращается в
           // исходную корзину без полярной метки.
           alive.push(z);
+          issued.push(z);
         }
         // Иначе: пробита без подтверждённого удержания новой роли последним
         // закрытием — зона не выдаётся ни в одной роли. ЗГ гл. 2 говорит о
@@ -536,8 +545,25 @@ export class ZoneVoter {
 
     const bookSupportAlive: Zone[] = [];
     const bookResistanceAlive: Zone[] = [];
-    routeBookZones(bookSup, 'support', bookSupportAlive, bookResistanceAlive);
-    routeBookZones(bookRes, 'resistance', bookResistanceAlive, bookSupportAlive);
+    // Двухфазная маршрутизация (N2/F2-согласование, настройка проекта):
+    //  фаза 1 — предварительная маршрутизация СЫРЫХ книжных полос, чтобы
+    //    получить фактический список «выданных» (alive + flipped + revert).
+    //    Именно он используется как issuedSet в coveredByEarlierBand:
+    //    подавление «связанным более ранним пробоем» допустимо только полосой,
+    //    реально присутствующей в выдаче (иначе легитимный полярный флип
+    //    терялся бы вместе с зоной — см. комментарий N2 ниже).
+    //  фаза 2 — dedupeLinked по этому множеству, затем финальная маршрутизация
+    //    отфильтрованных списков в итоговые корзины.
+    const issued: Zone[] = [];
+    routeBookZones(bookSupRaw, 'support', bookSupportAlive, bookResistanceAlive, issued);
+    routeBookZones(bookResRaw, 'resistance', bookResistanceAlive, bookSupportAlive, issued);
+    issuedSet = new Set<Zone>(issued);
+    const bookSup = dedupeLinked(bookSupRaw);
+    const bookRes = dedupeLinked(bookResRaw);
+    bookSupportAlive.length = 0;
+    bookResistanceAlive.length = 0;
+    routeBookZones(bookSup, 'support', bookSupportAlive, bookResistanceAlive, issued);
+    routeBookZones(bookRes, 'resistance', bookResistanceAlive, bookSupportAlive, issued);
 
     // N2 (настройка проекта, не из книг): пост-фильтр подавления свинг-зон —
     // только по ФАКТИЧЕСКИ ВЫДАННЫМ книжным полосам (alive + flipped).
