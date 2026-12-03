@@ -368,8 +368,8 @@ export function dedupeZones<T extends ZoneClusterData>(
     // позиция относительно расширенной границы кластера). Полоса более ранней
     // свечи может быть пробита раньше, чем начинается проверка более поздней
     // перекрывающейся полосы, — этот факт теряется при min(startCheckIndex).
-    let bandBreakIndex: number | undefined;
-    if (candles && cluster.bands.length > 0) {
+    let bandBreakIndex: number | undefined = cluster.data.bandBreakIndex;
+    if (candles && cluster.bands.length > 0 && bandBreakIndex === undefined) {
       const idx = firstOwnBreakIndex(candles, cluster.bands.map((b) => b.band), 0, breakPct);
       if (idx >= 0) bandBreakIndex = idx;
     }
