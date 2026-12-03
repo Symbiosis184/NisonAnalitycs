@@ -284,12 +284,9 @@ export class ZoneVoter {
       this.addDojiLevels(candles, supMap, resMap, params, atrVal);
     }
 
-    // Финальная транзитивная дедупликация. candles/breakPct передаются, чтобы
-    // при слиянии перекрывающихся книжных полос вычислялся bandBreakIndex —
-    // индекс ПЕРВОГО СОБСТВЕННОГО закрытия одной из исходных полос за её дальней
-    // границей (а не os+1 относительно расширенной границы кластера).
-    dedupeZones(supMap, params.tolerance, candles, params.breakPct);
-    dedupeZones(resMap, params.tolerance, candles, params.breakPct);
+    // NOTE: финальная транзитивная дедупликация перенесена ниже — она
+    // применяется только к НЕкнижным зонам (книжные маршрутизируются до неё;
+    // см. комментарий «ВАЖНО (регрессия окно вниз)»).
 
     // FIX: значимость определяется в первую очередь votes (независимые источники),
     // затем touches (касания), затем расстояние до цены.
@@ -322,8 +319,37 @@ export class ZoneVoter {
     // передаются в ПОЛЯРНЫЙ МЕХАНИЗМ (ЯС гл. 11: «прежняя поддержка становится
     // сопротивлением и наоборот») — строго та же хронология «пробой по закрытию
     // → возврат → удержание», что и в addPolarityLevels для свингов (образцовая).
-    const bookSupRaw = this.mapToZones(supMap, zoneHalfWidth, candles, true);
-    const bookResRaw = this.mapToZones(resMap, zoneHalfWidth, candles, true);
+    // ВАЖНО (регрессия «окно вниз — сопротивление»): маршрутизация книжных
+    // полос и их связанное подавление выполняются НАД НЕДЕДУПЛИЦИРОВАННЫМИ
+    // картами. dedupeZones транзитивно сливает перекрывающиеся по диапазону
+    // зоны (даже при несовпадении ролей) и берёт роль первой полосы, из-за
+    // чего живое окно вниз [100.5…102] поглощалось более ранней полосой
+    // поддержки (bbi=0) и пропадало из сопротивления. Поэтому:
+    //  1) сырые книжные карты копируются до dedupeZones;
+    //  2) дедупликация источников выполняется в routeBookZones (там же, где
+    //     раньше работал пост-фильтр dedupeFlipped) с корректными
+    //     bandBreakIndex каждой исходной полосы;
+    //  3) финальная транзитивная дедупликация применяется только к
+    //     НЕкнижным зонам.
+    const supMapBook = new Map<number, ZoneClusterData>();
+    for (const [k, v] of supMap.entries()) {
+      supMapBook.set(k, { ...v, reasons: [...v.reasons], sources: [...(v.sources ?? [])] });
+    }
+    const resMapBook = new Map<number, ZoneClusterData>();
+    for (const [k, v] of resMap.entries()) {
+      resMapBook.set(k, { ...v, reasons: [...v.reasons], sources: [...(v.sources ?? [])] });
+    }
+
+    // Финальная транзитивная дедупликация (только некнижные зоны — см. выше).
+    // candles/breakPct передаются, чтобы при слиянии перекрывающихся книжных
+    // полос вычислялся bandBreakIndex — индекс ПЕРВОГО СОБСТВЕННОГО закрытия
+    // одной из исходных полос за её дальней границей (а не os+1 относительно
+    // расширенной границы кластера).
+    dedupeZones(supMap, params.tolerance, candles, params.breakPct);
+    dedupeZones(resMap, params.tolerance, candles, params.breakPct);
+
+    const bookSupRaw = this.mapToZones(supMapBook, zoneHalfWidth, candles, true);
+    const bookResRaw = this.mapToZones(resMapBook, zoneHalfWidth, candles, true);
     const nonBookSup = this.mapToZones(supMap, zoneHalfWidth, candles, false);
     const nonBookRes = this.mapToZones(resMap, zoneHalfWidth, candles, false);
 
@@ -1075,7 +1101,7 @@ export class ZoneVoter {
       // Собственный подтверждённый пробой полосы (для связанных пробоев и
       // маршрутизации полярности используется индекс ПЕРВОГО закрытия за
       // СВОЕЙ дальней границей, а не os+1 / расширенная граница кластера).
-      const ownBand = { lo: gap.bottom, hi: gap.top, role: (isUp ? 'support' : 'resistance') as const };
+      const ownBand: BookBandGeom = { lo: gap.bottom, hi: gap.top, role: isUp ? 'support' : 'resistance' };
       const bandBreakIndex = firstOwnBreakIndex(candles, [ownBand], Math.max(0, gapBarIdx), breakPct);
       addLevelToMap(
         target,
