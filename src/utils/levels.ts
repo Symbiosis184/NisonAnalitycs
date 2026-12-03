@@ -313,8 +313,21 @@ export function dedupeZones<T extends ZoneClusterData>(
         return l - r <= hiNew && loNew <= l + r;
       });
     };
+    // Проектное решение (настройка проекта, не из книг): проверка совместимости
+    // ролей книжных полос. Полоса с ролью 'support' не должна сливаться с
+    // предыдущим кластером, несущим полосу 'resistance' (и наоборот) — иначе
+    // в объединённой полосе теряется полярность и артефактно подавляются
+    // легитимные флипы (см. задачу F2/N4). Совместимость: роли равны либо
+    // хотя бы у одной из сторон книжная полоса отсутствует.
+    const clusterBandRole = (c: NonNullable<typeof last>): string | undefined =>
+      c.bands[0]?.band.role ?? (c.data.keepSeparate ? undefined : undefined);
+    const roleCompatible = (prevCluster: NonNullable<typeof last>): boolean => {
+      const prevRole = clusterBandRole(prevCluster);
+      const curRole = data.bookBand?.role;
+      return prevRole === undefined || curRole === undefined || prevRole === curRole;
+    };
     const anchor = last ? last.levels[last.levels.length - 1] : undefined;
-    if (anchor !== undefined &&
+    if (anchor !== undefined && roleCompatible(last!) &&
         (Math.abs(level - anchor) / anchor <= tolerance || overlapsPrevCluster(last!, level, data))) {
       last!.levels.push(level);
       last!.widths.push({ level, halfWidth: data.halfWidth });
