@@ -460,7 +460,21 @@ export class ZoneVoter {
         }
         if (breakIdx < 0) { alive.push(z); continue; }
         const polRole: 'support' | 'resistance' = origRole === 'support' ? 'resistance' : 'support';
+        // F2 (ЗГ гл. 2 — «пока цены закрытия держатся выше поддержки, она
+        // остается в силе»; ЯС гл. 11 — полярность симметрична): полное
+        // решение — повторная хронология с обратным флипом. Если после
+        // первого пробоя и возврата/удержания в новую роль цена ЗАКРЫТИЕМ
+        // снова прошла дальнюю границу полосы (re-break), исходный флип
+        // аннулируется: зона не выдаётся ни в одной роли.
+        let reBreak = false;
         if (polarityReturnHeld(band, breakIdx, polRole)) {
+          for (let i = breakIdx + 1; i < candles.length; i++) {
+            const c = candles[i];
+            if (polRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { reBreak = true; break; }
+            if (polRole === 'support' && c.close < band.lo * (1 - params.breakPct)) { reBreak = true; break; }
+          }
+        }
+        if (polarityReturnHeld(band, breakIdx, polRole) && !reBreak) {
           flipped.push({
             ...z,
             reasons: [...z.reasons, `полярность: книжная полоса ${origRole === 'support' ? 'поддержки' : 'сопротивления'} пробита по закрытию → ${polRole === 'support' ? 'поддержка' : 'сопротивление'} (ЯС гл. 11)`],
@@ -970,26 +984,42 @@ export class ZoneVoter {
     resMap: Map<number, ZoneClusterData>,
     params: ZoneParams
   ) {
+    // F2 (приведение к конвенции остальных источников): полосы строятся по
+    // ОКНУ lookback (как в addPolarityLevels/addTouchBasedLevels), индексы
+    // startCheckIndex/bandBreakIndex — локальные для этого окна. Раньше зоны
+    // строились по полному массиву с глобальными индексами, а скан возврата
+    // при маршрутизации шёл по окну — из-за этого фазы «пробой → возврат →
+    // удержание» не совпадали и легитимный полярный флип (ЗГ гл. 2 / ЯС гл. 11)
+    // терялся. Настройка проекта (конвенция окон), книжная геометрия не менялась.
+    // F2 (приведение к конвенции остальных источников): полосы строятся по ОКНУ
+    // lookback (как в addPolarityLevels/addTouchBasedLevels), индексы
+    // startCheckIndex/bandBreakIndex — ГЛОБАЛЬНЫЕ для массива candles: все
+    // сканы (ownBreakIdx, coveredByEarlierBand, routeBookZones) работают по
+    // полному массиву; локальные индексы окна читались бы как глобальные и
+    // сдвигали фазы «пробой → возврат → удержание» (потеря легитимного
+    // полярного флипа, ЗГ гл. 2 / ЯС гл. 11). Настройка проекта (конвенция
+    // окон), книжная геометрия не менялась.
     const lookback = Math.min(params.lookback, candles.length);
     const startIdx = candles.length - lookback;
+    const win = candles.slice(startIdx);
 
-    for (const b of ZoneVoter.bookLongBodyBands(candles, params)) {
-      const c = candles[b.index]!;
-      const globalIdx = b.index;
-      if (globalIdx < startIdx) continue; // вне окна lookback — зону не выдаём
+    for (const wb of ZoneVoter.bookLongBodyBands(win, params)) {
+      const b = { ...wb, index: startIdx + wb.index };
+      const c = win[b.index]!;
       {
-        const mid = (c.open + c.close) / 2;
+        // Полоса берётся из ЕДИНОГО источника (N1): lo/hi уже книжные
+        // ([c.low … mid] для белой, [mid … c.high] для чёрной, ЗГ гл. 2).
 
         // Индекс бара, СЛЕДУЮЩЕГО за длинной свечой: с него считается пробой
         // по закрытию (задача 2, ЗГ гл. 2 — «пока цены закрытия держатся выше
         // поддержки, она остается в силе»).
-        const startCheckIndex = globalIdx + 1;
+        const startCheckIndex = b.index + 1;
         if (c.isBullish) {
           // Книжная полоса [c.low … mid] с ролью «поддержка» — задаётся ИСТОЧНИКОМ,
           // а не позицией цены (задача 3). Метка исправлена: раньше было
           // «основание длинного белого тела», но код (и книга) используют c.low —
           // ВЕСЬ диапазон свечи с нижней тенью.
-          const lo = c.low, hi = mid;
+          const lo = b.lo, hi = b.hi;
           addLevelToMap(
             supMap, (lo + hi) / 2,
             'зона длинного белого тела: от середины до основания свечи, включая нижнюю тень (ЗГ гл. 2, рис. 2.11)',
@@ -1000,7 +1030,7 @@ export class ZoneVoter {
               // Собственный подтверждённый пробой: индекс ПЕРВОГО закрытия за
               // дальней границей СВОЕЙ полосы, а не os+1 кластера.
               bandBreakIndex: (() => {
-                const bi = firstOwnBreakIndex(candles, [{ lo, hi, role: 'support' as const }], startCheckIndex, params.breakPct);
+                const bi = firstOwnBreakIndex(win, [{ lo, hi, role: 'support' as const }], startCheckIndex, params.breakPct);
                 return bi >= 0 ? bi : undefined;
               })(),
               // Проектное решение: книжная полоса длинного тела не сливается со
@@ -1010,7 +1040,7 @@ export class ZoneVoter {
           );
         } else {
           // Аналогично: «вершина длинного чёрного тела» → вершина свечи с верхней тенью.
-          const lo = mid, hi = c.high;
+          const lo = b.lo, hi = b.hi;
           addLevelToMap(
             resMap, (lo + hi) / 2,
             'зона длинного чёрного тела: от середины до вершины свечи, включая верхнюю тень (ЗГ гл. 2, рис. 2.11)',
@@ -1019,7 +1049,7 @@ export class ZoneVoter {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
               startCheckIndex, bookBand: { lo, hi, role: 'resistance' },
               bandBreakIndex: (() => {
-                const bi = firstOwnBreakIndex(candles, [{ lo, hi, role: 'resistance' as const }], startCheckIndex, params.breakPct);
+                const bi = firstOwnBreakIndex(win, [{ lo, hi, role: 'resistance' as const }], startCheckIndex, params.breakPct);
                 return bi >= 0 ? bi : undefined;
               })(),
               keepSeparate: true,
