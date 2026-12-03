@@ -1,11 +1,12 @@
 import { describe, it } from 'vitest';
 import { Candle } from '../../utils/candle';
+import { ZoneVoter } from '../../utils/zone_voter';
 
 const mk = (time: number, open: number, high: number, low: number, close: number, volume = 100) =>
   new Candle({ time, open, high, low, close, volume });
 
-describe('dbg_longbody', () => {
-  it('which candles qualify as long-body', () => {
+describe('dbg', () => {
+  it('dump', () => {
     const hist = [
       ...Array.from({ length: 25 }, (_, i) => mk(i + 1, 99.95, 100.3, 99.7, 100.05)),
       mk(26, 100, 103.4, 99.5, 103),
@@ -39,15 +40,12 @@ describe('dbg_longbody', () => {
       mk(54, 102.0, 102.5, 101.8, 102.2),
       mk(55, 102.2, 102.8, 102.0, 102.5),
     ];
-    const recent = hist.slice(-Math.min(60, hist.length));
-    const avgBody = recent.reduce((s, c) => s + c.body, 0) / recent.length;
-    for (let i = 1; i < hist.length; i++) {
-      const c = hist[i]; const prev = hist[i - 1];
-      const isLongByBook = c.body >= 3 * prev.body;
-      if (isLongByBook && c.isLongCandle) {
-        console.log(`LONGBODY idx=${i} time=${c.time} bull=${c.isBullish} body=${c.body.toFixed(3)} prevBody=${prev.body.toFixed(3)} passesAvg=${c.body > avgBody * 1.5} mid=${((c.open + c.close) / 2).toFixed(2)}`);
-      }
+    const zones = ZoneVoter.collect(hist[hist.length-1].close, hist, 'swing');
+    for (const z of zones.resistance) {
+      console.log(`RES level=${z.level.toFixed(2)} hw=${z.halfWidth.toFixed(2)} sources=${z.sources.join(',')} band=${JSON.stringify(z.bookBand)} bbi=${z.bandBreakIndex} reasons=${z.reasons.join(' | ')}`);
     }
-    console.log('avgBody=', avgBody.toFixed(3));
+    for (const z of zones.support) {
+      console.log(`SUP level=${z.level.toFixed(2)} hw=${z.halfWidth.toFixed(2)} sources=${z.sources.join(',')} band=${JSON.stringify(z.bookBand)} bbi=${z.bandBreakIndex}`);
+    }
   });
 });

@@ -327,6 +327,65 @@ export class ZoneVoter {
     const nonBookSup = this.mapToZones(supMap, zoneHalfWidth, candles, false);
     const nonBookRes = this.mapToZones(resMap, zoneHalfWidth, candles, false);
 
+    // Связанный пробой (задача 2): если одна книжная полоса накрывает дальнюю
+    // границу другой и её СОБСТВЕННОЕ подтверждённое закрытие за границу
+    // случилось раньше — это один и тот же пробой уровня, а не независимые
+    // зоны. Поздняя полоса (например, короткая long-body-полоса баров 51–52,
+    // чей bandBreakIndex лежит ПОСЛЕ раннего связанного закрытия bar 46) не
+    // должна появляться отдельной зоной ни в одной корзине: иначе в
+    // сопротивлении возникают дубли (уровни 100.15 и 100.29 вместо одного).
+    // Индекс берётся из bandBreakIndex (первое СОБСТВЕННОЕ закрытие за своей
+    // дальней границей, bar 46), а не из os+1 более поздней полосы.
+    const ownBreakIdx = (z: Zone): number => {
+      if (!z.bookBand) return -1;
+      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) return z.bandBreakIndex;
+      const { startCheckIndex, ...band } = z.bookBand;
+      return firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
+    };
+    const coveredByEarlierBand = (z: Zone): boolean => {
+      if (!z.bookBand) return false;
+      // Индекс первого СОБСТВЕННОГО закрытия z за её дальней границей. Для
+      // слитых кластеров это bandBreakIndex — индекс ПЕРВОГО собственного
+      // закрытия одной из исходных полос за СВОЕЙ дальней границей (bar 46),
+      // а не os+1 более поздней полосы и не расширенная граница кластера.
+      let zi = -1;
+      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) zi = z.bandBreakIndex;
+      else {
+        const { startCheckIndex, ...band } = z.bookBand;
+        zi = firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
+      }
+      if (zi < 0) return false;
+      const allBook = [...bookSupRaw, ...bookResRaw];
+      let dominated = false;
+      allBook.forEach((o) => {
+        if (o === z || !o.bookBand) return;
+        // Подавлять можно только ПОЛНОСТЬЮ накрытую полосу: если дальняя
+        // граница z лежит ВНЕ чужой полосы, закрытие за неё — самостоятельный
+        // факт пробоя именно z (ЗГ гл. 2), а не связанное событие. Иначе
+        // живая зона (например, окно [100…102] с close=98 над его lo)
+        // ошибочно удалялась бы из корзины.
+        const covers =
+          o.bookBand.lo <= z.bookBand!.lo + 1e-9 && o.bookBand.hi >= z.bookBand!.hi - 1e-9;
+        if (!covers) return;
+        const oi = ownBreakIdx(o);
+        if (oi < 0 || oi > zi) return;
+        if (oi < zi) dominated = true;
+        // Тай-брейк при ОДНОМ связанном закрытии (один и тот же пробой уровня,
+        // напр. обе long-body полосы bar 46): остаётся более ранняя/широкая
+        // полоса — именно она несёт полярность, дубликаты подавляются.
+        else if (
+          o.formedAt < z.formedAt ||
+          (o.formedAt === z.formedAt &&
+            (o.bookBand.hi - o.bookBand.lo) > (z.bookBand!.hi - z.bookBand!.lo))
+        ) dominated = true;
+      });
+      return dominated;
+    };
+    const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
+
+    const bookSup = dedupeLinked(bookSupRaw);
+    const bookRes = dedupeLinked(bookResRaw);
+
     /**
      * Хронология полярности для книжной полосы: после индекса пробоя нужен
      * возврат к полосе и удержание её с той стороны (для пробитой поддержки —
@@ -387,37 +446,8 @@ export class ZoneVoter {
 
     const bookSupportAlive: Zone[] = [];
     const bookResistanceAlive: Zone[] = [];
-    routeBookZones(bookSupRaw, 'support', bookSupportAlive, bookResistanceAlive);
-    routeBookZones(bookResRaw, 'resistance', bookResistanceAlive, bookSupportAlive);
-
-    // Связанный пробой (задача 2): если одна книжная полоса накрывает дальнюю
-    // границу другой и её СОБСТВЕННОЕ подтверждённое закрытие за границу
-    // случилось раньше/в тот же бар — это один и тот же пробой уровня, а не
-    // независимые зоны. Поздняя полоса, чей os+1 лежит ПОСЛЕ раннего связанного
-    // закрытия, не должна появляться отдельной полярной зоной: иначе в
-    // сопротивлении возникают дубли (уровни 100.15 и 100.29 вместо одного).
-    const ownBreakIdx = (z: Zone): number => {
-      if (!z.bookBand) return -1;
-      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) return z.bandBreakIndex;
-      const { startCheckIndex, ...band } = z.bookBand;
-      return firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
-    };
-    const coveredByEarlierBand = (z: Zone): boolean => {
-      if (!z.bookBand) return false;
-      const zi = ownBreakIdx(z);
-      if (zi < 0) return false;
-      const allBook = [...bookSupRaw, ...bookResRaw];
-      return allBook.some((o) => {
-        if (o === z || !o.bookBand) return false;
-        const oi = ownBreakIdx(o);
-        if (oi < 0 || oi >= zi) return false;
-        // Ранний связанный пробой: чужая полоса пересекает нашу и накрывает
-        // нашу дальнюю границу (закрытие за которую и есть наш пробой).
-        return o.bookBand.lo <= z.bookBand!.hi && z.bookBand!.lo <= o.bookBand.hi &&
-          (o.bookBand.lo <= z.bookBand!.lo + 1e-9 || o.bookBand.hi >= z.bookBand!.hi - 1e-9);
-      });
-    };
-    const dedupeFlipped = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
+    routeBookZones(bookSup, 'support', bookSupportAlive, bookResistanceAlive);
+    routeBookZones(bookRes, 'resistance', bookResistanceAlive, bookSupportAlive);
 
     // ЗАДАЧА 3: для НЕкнижных зон роль остаётся корзиной источника + позиция
     // последней ЗАКРЫТОЙ цены относительно полосы (не live-price из аргумента).
