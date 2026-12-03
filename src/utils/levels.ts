@@ -403,7 +403,16 @@ export function dedupeZones<T extends ZoneClusterData>(
         last!.data.startCheckIndex = Math.min(
           last!.data.startCheckIndex ?? data.startCheckIndex, data.startCheckIndex);
       }
-      if (data.bookBand) last!.bands.push({ level, band: data.bookBand, fromIdx: data.bookBand.startCheckIndex ?? data.startCheckIndex ?? 0 });
+      // F2/N4 (настройка проекта): при слиянии кластеров data.startCheckIndex
+      // берётся MIN по полосам; если у полосы есть собственный
+      // startCheckIndex, он обязан сохраниться в bookBand — иначе для более
+      // поздней полосы читался бы чужой ранний индекс и фаза «пробой → возврат
+      // → удержание» терялась (падающий тест задачи 2).
+      if (data.bookBand) {
+        const ownSci = data.bookBand.startCheckIndex ?? data.startCheckIndex ?? 0;
+        last!.data.bookBand = { ...last!.data.bookBand!, startCheckIndex: Math.min(last!.data.bookBand?.startCheckIndex ?? ownSci, ownSci) };
+        last!.bands.push({ level, band: data.bookBand, fromIdx: ownSci });
+      }
       // ЗАДАЧА 9: суммарный относительный объём касаний при слиянии кластеров.
       if (data.touchVolumeSum !== undefined) {
         last!.data.touchVolumeSum =

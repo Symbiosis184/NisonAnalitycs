@@ -41,6 +41,8 @@ it('dbg', () => {
   ];
   const lastClose = hist[hist.length - 1].close;
   const zones = ZoneVoter.collect(lastClose, hist, 'swing');
-  console.log('SUPPORT:', zones.support.map(z => ({ lvl: z.level, hw: z.halfWidth, src: z.sources, book: z.bookBand, bbi: z.bandBreakIndex })));
-  console.log('RESIST:', zones.resistance.map(z => ({ lvl: z.level, hw: z.halfWidth, src: z.sources, book: z.bookBand, bbi: z.bandBreakIndex, reasons: z.reasons })));
+  console.log('SUPPORT:');
+  zones.support.forEach((z) => console.log(JSON.stringify({ lvl: z.level, hw: z.halfWidth, src: z.sources, bb: z.bookBand, bbi: z.bandBreakIndex, sci: z.startCheckIndex ?? (z.bookBand as any)?.startCheckIndex })));
+  console.log('RESISTANCE:');
+  zones.resistance.forEach((z) => console.log(JSON.stringify({ lvl: z.level, hw: z.halfWidth, src: z.sources, bb: z.bookBand, bbi: z.bandBreakIndex })));
 });

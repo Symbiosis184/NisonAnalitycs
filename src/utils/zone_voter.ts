@@ -310,6 +310,17 @@ export class ZoneVoter {
     //     bandBreakIndex каждой исходной полосы;
     //  3) финальная транзитивная дедупликация применяется только к
     //     НЕкнижным зонам.
+    // F2/N4-конвенция (настройка проекта, не из книг): дедупликация книжных
+    // карт выполняется НЕ levels.dedupeZones (кластеризация по центрам
+    // смещает геометрию — против F6), а единым предикатом coveredByEarlierBand
+    // (см. ниже): он сравнивает СОБСТВЕННЫЕ связанные пробои полос и оставляет
+    // одну «несущую» зону. Раньше здесь вызывался dedupeZones(supMapBook, 0, …)
+    // с tol=0: он сливал только кластеры с идентичным центром, две пересекающиеся
+    // полосы одной роли оставались раздельно, и маршрутизация рождала ложный
+    // флип более поздней полосы (дубль уровня в противоположной корзине).
+    // Дублирующий маршрут отсекается на этапе mapToZones → routeBookZones через
+    // dedupeLinked/issuedSet (единый связанный пробой несёт более ранняя
+    // широкая полоса; ЗГ гл. 2 — хронология одна на уровень).
     const supMapBook = new Map<number, ZoneClusterData>();
     for (const [k, v] of supMap.entries()) {
       supMapBook.set(k, { ...v, reasons: [...v.reasons], sources: [...(v.sources ?? [])] });
@@ -318,6 +329,21 @@ export class ZoneVoter {
     for (const [k, v] of resMap.entries()) {
       resMapBook.set(k, { ...v, reasons: [...v.reasons], sources: [...(v.sources ?? [])] });
     }
+
+    // F2 (настройка проекта, не из книг): если исходная книжная полоса z ЖИВА
+    // в своей роли (не пробита либо пробита без удержания новой роли), то
+    // полярный флип ДРУГОЙ, перекрывающей её полосы o того же направления —
+    // артефакт дублирования уровня: тот же ценовой диапазон уже выдаётся как
+    // z, а флип добавлял бы его ещё и в противоположную корзину (ЯС гл. 11
+    // описывает превращение УРОВНЯ, а не одновременное присутствие уровня в
+    // обеих корзинах). Предикат использует финальные корзины маршрутизации.
+    const flipDupSuppressed = (z: Zone): boolean => {
+      if (!z.bookBand) return false;
+      const roleAlive = z.bookBand.role === 'support' ? bookSupportAlive : bookResistanceAlive;
+      return roleAlive.some((a) =>
+        a !== z && a.bookBand !== undefined &&
+        a.bookBand.lo < z.bookBand!.hi && z.bookBand!.lo < a.bookBand.hi);
+    };
 
     // Финальная транзитивная дедупликация (только некнижные зоны — см. выше).
     // candles/breakPct передаются, чтобы при слиянии перекрывающихся книжных
@@ -547,7 +573,15 @@ export class ZoneVoter {
         if (i === lastIdx) continue;
         const c = candles[i];
         if (polRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { reBreak = true; break; }
-        if (polRole === 'support' && c.close < band.lo * (1 - params.breakPct)) { reBreak = true; break; }
+        // F2 (приведение комментария в соответствие с кодом): для polRole='support'
+        // (бывшее сопротивление, ставшее поддержкой) аннулированием флипа является
+        // ЗАКРЫТИЕ НИЖЕ дальней границы ИСХОДНОЙ полосы — т.е. тот же уровень, за
+        // который цена изначально закрылась при пробое вверх (ЗГ гл. 2: зона жива,
+        // «пока цены закрытия держатся выше поддержки»). Раньше здесь стояло
+        // `c.close < band.lo * (1 - breakPct)` — сравнение с БЛИЖНЕЙ границей
+        // полосы: оно не являлось зеркалом ветки сопротивления и никогда не
+        // срабатывало для реальных возвратов (условие слабее удержания).
+        if (polRole === 'support' && c.close < band.hi * (1 - params.breakPct)) { reBreak = true; break; }
       }
       return { held: lastHolds, reBreak, revertToOriginal: false };
     };
@@ -711,6 +745,7 @@ export class ZoneVoter {
     const support = allSupport
       .filter(significant)
       .filter((z) => !swingSuppressedByIssuedBook(z)) // N2 (настройка проекта)
+      .filter((z) => !flipDupSuppressed(z)) // F2 (настройка проекта, см. выше)
       .sort(significance)
       .slice(0, this.MAX_ZONES_PER_SIDE)
       .sort((a, b) => b.level - a.level);
@@ -718,6 +753,7 @@ export class ZoneVoter {
     const resistance = allResistance
       .filter(significant)
       .filter((z) => !swingSuppressedByIssuedBook(z)) // N2 (настройка проекта)
+      .filter((z) => !flipDupSuppressed(z)) // F2 (настройка проекта, см. выше)
       .sort(significance)
       .slice(0, this.MAX_ZONES_PER_SIDE)
       .sort((a, b) => a.level - b.level);
