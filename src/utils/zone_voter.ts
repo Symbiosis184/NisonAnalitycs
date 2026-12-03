@@ -12,7 +12,7 @@
 import { Candle } from './candle';
 import { sma } from './indicators';
 import {
-  findSwings, addLevelToMap, dedupeZones,
+  findSwings, addLevelToMap, dedupeZones, firstOwnBreakIndex,
   type BookBandGeom, type BookBandRole, type ZoneClusterData, type ZoneSource,
 } from './levels';
 import { detectGaps } from './gaps';
@@ -277,9 +277,12 @@ export class ZoneVoter {
       this.addDojiLevels(candles, supMap, resMap, params, atrVal);
     }
 
-    // Финальная транзитивная дедупликация
-    dedupeZones(supMap, params.tolerance);
-    dedupeZones(resMap, params.tolerance);
+    // Финальная транзитивная дедупликация. candles/breakPct передаются, чтобы
+    // при слиянии перекрывающихся книжных полос вычислялся bandBreakIndex —
+    // индекс ПЕРВОГО СОБСТВЕННОГО закрытия одной из исходных полос за её дальней
+    // границей (а не os+1 относительно расширенной границы кластера).
+    dedupeZones(supMap, params.tolerance, candles, params.breakPct);
+    dedupeZones(resMap, params.tolerance, candles, params.breakPct);
 
     // FIX: значимость определяется в первую очередь votes (независимые источники),
     // затем touches (касания), затем расстояние до цены.
@@ -346,12 +349,21 @@ export class ZoneVoter {
         if (!z.bookBand) continue;
         const { startCheckIndex, ...band } = z.bookBand;
         // Индекс ПЕРВОГО закрытия за дальней границей (чтобы требовать
-        // возврата именно ПОСЛЕ пробоя):
+        // возврата именно ПОСЛЕ пробоя). Если при слиянии перекрывающихся
+        // полос dedupeZones уже вычислил bandBreakIndex — индекс первого
+        // СОБСТВЕННОГО закрытия одной из исходных полос за её собственной
+        // дальней границей — используем его: иначе для связанного пробоя
+        // ошибочно брался бы os+1 более поздней полосы и проверялась бы
+        // расширенная объединённая граница кластера.
         let breakIdx = -1;
-        for (let i = Math.max(0, startCheckIndex ?? 0); i < candles.length; i++) {
-          const c = candles[i];
-          if (origRole === 'support' && c.close < band.lo * (1 - params.breakPct)) { breakIdx = i; break; }
-          if (origRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { breakIdx = i; break; }
+        if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) {
+          breakIdx = z.bandBreakIndex;
+        } else {
+          for (let i = Math.max(0, startCheckIndex ?? 0); i < candles.length; i++) {
+            const c = candles[i];
+            if (origRole === 'support' && c.close < band.lo * (1 - params.breakPct)) { breakIdx = i; break; }
+            if (origRole === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { breakIdx = i; break; }
+          }
         }
         if (breakIdx < 0) { alive.push(z); continue; }
         const polRole: 'support' | 'resistance' = origRole === 'support' ? 'resistance' : 'support';
@@ -998,6 +1010,7 @@ export class ZoneVoter {
         bookBand: data.bookBand
           ? { ...data.bookBand, startCheckIndex: data.startCheckIndex }
           : undefined,
+        bandBreakIndex: data.bandBreakIndex,
       });
     }
 

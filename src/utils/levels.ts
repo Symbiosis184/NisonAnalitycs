@@ -134,6 +134,8 @@ export interface ZoneClusterOptions {
   startCheckIndex?: number;
   /** Явная книжная полоса [lo … hi] с ролью (long-body/window). */
   bookBand?: BookBandGeom;
+  /** Индекс первого СОБСТВЕННОГО закрытия полосы за её дальней границей. */
+  bandBreakIndex?: number;
   /** Не сливать с другими уровнями (см. ZoneClusterData.keepSeparate). */
   keepSeparate?: boolean;
   /** ЗАДАЧА 9: суммарный относительный объём касаний (формула — проектная). */
@@ -184,6 +186,11 @@ export function addLevelToMap(
     if (options.bookBand !== undefined && data.bookBand === undefined) {
       data.bookBand = options.bookBand;
     }
+    // Индекс первого СОБСТВЕННОГО закрытия полосы за её дальней границей —
+    // принадлежит той же полосе, что и bookBand: сохраняем вместе с ним.
+    if (options.bandBreakIndex !== undefined && data.bandBreakIndex === undefined) {
+      data.bandBreakIndex = options.bandBreakIndex;
+    }
     // ЗАДАЧА 9: накопление относительного объёма касаний (формула — проектная).
     if (options.touchVolumeSum !== undefined) {
       data.touchVolumeSum = (data.touchVolumeSum ?? 0) + options.touchVolumeSum;
@@ -200,6 +207,7 @@ export function addLevelToMap(
     formedAt: options.formedAt ?? touchTime,
     startCheckIndex: options.startCheckIndex,
     bookBand: options.bookBand,
+    bandBreakIndex: options.bandBreakIndex,
     keepSeparate: options.keepSeparate,
     touchVolumeSum: options.touchVolumeSum,
   });
