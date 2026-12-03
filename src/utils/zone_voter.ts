@@ -353,6 +353,19 @@ export class ZoneVoter {
     dedupeZones(supMap, params.tolerance, candles, params.breakPct);
     dedupeZones(resMap, params.tolerance, candles, params.breakPct);
 
+    // F2/N4 (диагностика падающего теста задачи 2): nonBookSup/nonBookRes
+    // (результат dedupeZones над исходными картами) содержат КНИЖНЫЕ зоны в
+    // слитом виде — например, long-body полоса [99.5…101.5] сливается с MA-
+    // кластером, уровень смещается (100.29), halfWidth разбухает и bandBand
+    // теряется. Если эти слитые копии попадают в выдачу рядом с маршрутизированной
+    // книжной зоной, flipDupSuppressed воспринимает их как «живую исходную полосу»
+    // (пересечение диапазонов) и глушит легитимный полярный флип. Некнижные
+    // корзины фильтруются строго: в них не должно быть ни одного следа книжных
+    // источников (long-body/window/doji) — все они уже выданы через book*-карты
+    // (настройка маршрутизации, не из книг; геометрия книги сохранена F6).
+    const BOOK_SRC = new Set(['long-body', 'window', 'doji']);
+    const pureNonBook = (zs: Zone[]): Zone[] =>
+      zs.filter((z) => !z.bookBand && !z.sources.some((s) => BOOK_SRC.has(s)));
     const bookSupRaw = this.mapToZones(supMapBook, zoneHalfWidth, candles, true);
     const bookResRaw = this.mapToZones(resMapBook, zoneHalfWidth, candles, true);
     const nonBookSup = this.mapToZones(supMap, zoneHalfWidth, candles, false);
@@ -733,13 +746,24 @@ export class ZoneVoter {
       return true;
     };
 
+    // F2 (полярность, ЯС гл. 11 — «прежняя поддержка становится новым
+    // сопротивлением»): флипнутые книжные зоны добавляются в корзину НОВОЙ
+    // роли ОТДЕЛЬНЫМ списком. Раньше они попадали только в bookSupportAlive /
+    // bookResistanceAlive через revertToOriginal (без полярной метки), а сами
+    // флипы (bookFlippedRes / bookFlippedSup) терялись на этом шаге сборки —
+    // легитимный полярный флип не доходил до выдачи (падающий тест задачи 2
+    // «возврат снизу и удержание»). Настройка маршрутизации, не из книг;
+    // книжное правило — ЯС гл. 11, ЗГ гл. 2 (валидность по последнему
+    // закрытию обеспечена polarityStatus/lastHolds).
     const allSupport = [
       ...bookSupportAlive,
-      ...nonBookSup.filter((z) => inOwnRole(z, 'support')),
+      ...bookFlippedSup,
+      ...pureNonBook(nonBookSup).filter((z) => inOwnRole(z, 'support')),
     ];
     const allResistance = [
       ...bookResistanceAlive,
-      ...nonBookRes.filter((z) => inOwnRole(z, 'resistance')),
+      ...bookFlippedRes,
+      ...pureNonBook(nonBookRes).filter((z) => inOwnRole(z, 'resistance')),
     ];
 
     const support = allSupport
