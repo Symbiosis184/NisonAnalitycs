@@ -114,6 +114,13 @@ export interface Zone {
    * Используется для маршрутизации по пробитию/полярности в collect().
    */
   bookBand?: BookBandGeom & { startCheckIndex?: number };
+  /**
+   * Внутреннее поле: индекс бара ПЕРВОГО СОБСТВЕННОГО закрытия одной из
+   * исходных полос за её дальней границей (вычисляется в dedupeZones при
+   * слиянии перекрывающихся книжных полос). routeBookZones использует его
+   * вместо os+1 более поздней полосы / расширенной границы кластера.
+   */
+  bandBreakIndex?: number;
 }
 
 /** Ключ временнóго масштаба для кэша результатов collect (см. timeframeKey). */
@@ -383,6 +390,35 @@ export class ZoneVoter {
     routeBookZones(bookSupRaw, 'support', bookSupportAlive, bookResistanceAlive);
     routeBookZones(bookResRaw, 'resistance', bookResistanceAlive, bookSupportAlive);
 
+    // Связанный пробой (задача 2): если одна книжная полоса накрывает дальнюю
+    // границу другой и её СОБСТВЕННОЕ подтверждённое закрытие за границу
+    // случилось раньше/в тот же бар — это один и тот же пробой уровня, а не
+    // независимые зоны. Поздняя полоса, чей os+1 лежит ПОСЛЕ раннего связанного
+    // закрытия, не должна появляться отдельной полярной зоной: иначе в
+    // сопротивлении возникают дубли (уровни 100.15 и 100.29 вместо одного).
+    const ownBreakIdx = (z: Zone): number => {
+      if (!z.bookBand) return -1;
+      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) return z.bandBreakIndex;
+      const { startCheckIndex, ...band } = z.bookBand;
+      return firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
+    };
+    const coveredByEarlierBand = (z: Zone): boolean => {
+      if (!z.bookBand) return false;
+      const zi = ownBreakIdx(z);
+      if (zi < 0) return false;
+      const allBook = [...bookSupRaw, ...bookResRaw];
+      return allBook.some((o) => {
+        if (o === z || !o.bookBand) return false;
+        const oi = ownBreakIdx(o);
+        if (oi < 0 || oi >= zi) return false;
+        // Ранний связанный пробой: чужая полоса пересекает нашу и накрывает
+        // нашу дальнюю границу (закрытие за которую и есть наш пробой).
+        return o.bookBand.lo <= z.bookBand!.hi && z.bookBand!.lo <= o.bookBand.hi &&
+          (o.bookBand.lo <= z.bookBand!.lo + 1e-9 || o.bookBand.hi >= z.bookBand!.hi - 1e-9);
+      });
+    };
+    const dedupeFlipped = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
+
     // ЗАДАЧА 3: для НЕкнижных зон роль остаётся корзиной источника + позиция
     // последней ЗАКРЫТОЙ цены относительно полосы (не live-price из аргумента).
     const inOwnRole = (z: Zone, role: BookBandRole): boolean => {
@@ -495,10 +531,43 @@ export class ZoneVoter {
       return lb.reduce((s, c) => s + c.volume, 0) / Math.max(1, lb.length);
     })();
 
+    // ЗАДАЧА 2 (полярность книжных полос): индексы ПЕРВЫХ СОБСТВЕННЫХ закрытий
+    // длинных тел за их дальней границей. Если свинг-зона перекрывается с такой
+    // полосой так, что дальняя граница полосы (закрытие за которую и есть
+    // подтверждённый пробой) лежит ВНУТРИ диапазона зоны, — это тот же связанный
+    // пробой уровня, а не независимый тест свинга. Такие свинг-зоны подавляются:
+    // иначе после возврата снизу и удержания над зоной в сопротивлении
+    // появляются дубли — отдельная long-body зона (полярность) + свинг-зона
+    // (полярность от addPolarityLevels) той же цены.
+    const coveredBreakBands: Array<{ lo: number; hi: number }> = [];
+    for (let i = 1; i < candles.length; i++) {
+      const c = candles[i];
+      const prev = candles[i - 1];
+      if (!prev || !(prev.body > 0) || !c.isLongCandle) continue;
+      if (!(c.body >= 3 * prev.body)) continue;
+      const mid = (c.open + c.close) / 2;
+      const band: BookBand = c.isBullish
+        ? { lo: c.low, hi: mid, role: 'support' }
+        : { lo: mid, hi: c.high, role: 'resistance' };
+      // Полоса считается «связанно пробитой» только если её собственный
+      // подтверждённый пробой по закрытию действительно состоялся.
+      const idx = firstOwnBreakIndex(candles, [band], i + 1, params.breakPct);
+      if (idx >= 0) coveredBreakBands.push({ lo: band.lo, hi: band.hi });
+    }
+    const coveredByBookBreak = (level: number, halfWidth: number): boolean => {
+      const zoneLo = level - halfWidth;
+      const zoneHi = level + halfWidth;
+      return coveredBreakBands.some((b) =>
+        b.lo <= zoneHi && zoneLo <= b.hi && (b.lo >= zoneLo || b.hi <= zoneHi));
+    };
+
     for (const zone of zoneDefs) {
       const hwCenter = zoneHalfWidth(zone.level);
       const spread = Math.max(...zone.members.map((m) => Math.abs(m - zone.level)));
       const halfWidth = hwCenter + spread;
+      // Связанный пробой: свинг-зона, перекрывающая дальнюю границу пробитой
+      // книжной полосы, не подаётся отдельным уровнем (см. комментарий выше).
+      if (coveredByBookBreak(zone.level, halfWidth)) continue;
       let supTouches = 0;
       let resTouches = 0;
       let lastSupTime = 0;
