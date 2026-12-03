@@ -354,6 +354,16 @@ export class ZoneVoter {
     // маршрутизации, см. ниже). До заполнения — пусто → подавление не
     // срабатывает (консервативно). Настройка проекта, не из книг.
     let issuedSet = new Set<Zone>();
+    // F2/N4-артефакт (задача 2, тест «возврат снизу и удержание»): полосы,
+    // ушедшие во ФЛИП в фазе 1 маршрутизации (полярность ЯС гл. 11). Флипнутая
+    // полоса перестаёт быть живым уровнем в своей исходной роли — она больше
+    // НЕ может подавлять другие полосы той же исходной роли через «связанный
+    // более ранний пробой». Иначе единственная легитимная флипнутая зона
+    // удаляется из корзины после маршрутизации (полоса скрыта И зона подавлена
+    // → уровень пропадает из обеих корзин — тот же дефект, что N2 описывал для
+    // свингов). Заполняется перед dedupeLinked (фаза 2). Настройка проекта, не
+    // из книг.
+    const flippedRawSet = new Set<Zone>();
     const ownBreakIdx = (z: Zone): number => {
       if (!z.bookBand) return -1;
       if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) return z.bandBreakIndex;
@@ -366,13 +376,18 @@ export class ZoneVoter {
       // слитых кластеров это bandBreakIndex — индекс ПЕРВОГО собственного
       // закрытия одной из исходных полос за СВОЕЙ дальней границей (bar 46),
       // а не os+1 более поздней полосы и не расширенная граница кластера.
+      // N4/look-ahead (настройка проекта): если z сформирована ПОЗЖЕ пробивающего
+      // события (startCheckIndex позже индекса o), «более ранний связанный пробой»
+      // для неё не является собственным фактом — зона живёт со момента
+      // формирования (ЗГ гл. 2), подавление запрещено.
+      const zSci = z.bookBand.startCheckIndex ?? 0;
       let zi = -1;
       if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) zi = z.bandBreakIndex;
       else {
         const { startCheckIndex, ...band } = z.bookBand;
         zi = firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
       }
-      if (zi < 0) return false;
+      if (zi < 0 || zi < zSci) return false;
       // Подавление допускается только внутри ОДНОЙ корзины (support/role).
       // Настройка проекта, не из книг.
       // Полоса противоположной роли с более ранним собственным закрытием —
@@ -402,6 +417,10 @@ export class ZoneVoter {
         // выдаче (живая или флипнутая) — см. комментарий N2/F2 выше.
         if (!issuedSet.has(o)) return;
         if (o === z || !o.bookBand) return;
+        // Флипнутая в фазе 1 полоса не подавляет другие полосы своей исходной
+        // роли — она уже не живой уровень в этой роли (полярность ЯС гл. 11;
+        // см. комментарий flippedRawSet). Настройка проекта, не из книг.
+        if (flippedRawSet.has(o)) return;
         // Подавлять можно только ПОЛНОСТЬЮ накрытую полосу: если дальняя
         // граница z лежит ВНЕ чужой полосы, закрытие за неё — самостоятельный
         // факт пробоя именно z (ЗГ гл. 2), а не связанное событие. Иначе
@@ -537,6 +556,10 @@ export class ZoneVoter {
           };
           flipped.push(fz);
           issued.push(fz);
+          // Флип несёт исходная полоса z: помечаем её в flippedRawSet, чтобы в
+          // фазе 2 она не подавляла другие полосы своей исходной роли
+          // (настройка проекта, см. комментарий flippedRawSet).
+          flippedRawSet.add(z);
         } else if (st.revertToOriginal) {
           // F2 полное решение (ЯС гл. 11 — «полярность симметрична»): возврат
           // к полосе был, но последнее закрытие ушло на сторону ИСХОДНОЙ роли
@@ -562,6 +585,9 @@ export class ZoneVoter {
 
     const bookSupportAlive: Zone[] = [];
     const bookResistanceAlive: Zone[] = [];
+    // Флипнутые зоны финальной маршрутизации (для N2-пост-фильтра свингов).
+    const bookFlippedSup: Zone[] = [];
+    const bookFlippedRes: Zone[] = [];
     // Двухфазная маршрутизация (N2/F2-согласование, настройка проекта):
     //  фаза 1 — предварительная маршрутизация СЫРЫХ книжных полос, чтобы
     //    получить фактический список «выданных» (alive + flipped + revert).
@@ -588,8 +614,9 @@ export class ZoneVoter {
     // фактической выдачи (issuedSet), затем финальная маршрутизация.
     const bookSup = dedupeLinked(bookSupRaw);
     const bookRes = dedupeLinked(bookResRaw);
-    routeBookZones(bookSup, 'support', bookSupportAlive, bookResistanceAlive, issued);
-    routeBookZones(bookRes, 'resistance', bookResistanceAlive, bookSupportAlive, issued);
+    flippedRawSet.clear(); // в финальной маршрутировке флаг не используется
+    routeBookZones(bookSup, 'support', bookSupportAlive, bookFlippedRes, issued);
+    routeBookZones(bookRes, 'resistance', bookResistanceAlive, bookFlippedSup, issued);
 
     // N2 (настройка проекта, не из книг): пост-фильтр подавления свинг-зон —
     // только по ФАКТИЧЕСКИ ВЫДАННЫМ книжным полосам (alive + flipped).
@@ -597,8 +624,10 @@ export class ZoneVoter {
     // если полоса была пробита без возврата (книжная зона скрыта), уровень
     // пропадал из обеих корзин. КНИГА (ЯС гл. 11): прежний экстремум остаётся
     // ориентиром сам по себе — в этом случае свинг сохраняется.
+    // Флипнутые зоны включаются: они тоже реально выданы (в корзине новой роли).
     const issuedBookBands: Array<{ lo: number; hi: number }> = [
       ...bookSupportAlive, ...bookResistanceAlive,
+      ...bookFlippedSup, ...bookFlippedRes,
     ].filter((z) => z.bookBand !== undefined).map((z) => ({
       lo: z.bookBand!.lo, hi: z.bookBand!.hi,
     }));
