@@ -809,9 +809,17 @@ export class ApiClient {
           confirmed: p.confirmed,
           confidence: p.confidence,
         })),
-      signals: detectedSignals
-        .filter((s) => s.confirmed)
-        .slice(0, 8)
+      // Карточка показывает не более двух сценариев и обязана сохранять оба
+      // направления: движок ранжирует список по статусу/качеству, из-за чего
+      // первые слоты почти всегда оказывались однотипными («всегда long»).
+      // Оставляем самый свежий confirmed long и самый свежий confirmed short.
+      signals: (() => {
+        const confirmed = detectedSignals.filter((s) => s.confirmed);
+        const firstLong = confirmed.find((s) => s.direction === 'long');
+        const firstShort = confirmed.find((s) => s.direction === 'short');
+        const both = [firstLong, firstShort].filter((s): s is NonNullable<typeof s> => Boolean(s));
+        return (both.length > 0 ? both : confirmed).slice(0, 8);
+      })()
         .map((s) => ({
           direction: s.direction,
           pattern: s.pattern,
