@@ -155,6 +155,30 @@ export interface ZoneClusterOptions {
 }
 
 /**
+ * F2/N3 (настройка проекта, не из книг): проверка, можно ли вносить уровень
+ * `level` в существующий кластер `existing`. Запрещено слияние двух зон с
+ * явной книжной геометрией (bookBand), если их полосы ПЕРЕКРЫВАЮТСЯ по
+ * диапазону, но имеют РАЗНЫЕ роли: это разные книжные факты (например,
+ * дожи-сопротивление [99.5…100.8] и long-body поддержка [99.5…101.5]), и при
+ * объединении теряется полярность одной из них (ЯС гл. 11 — «прежняя
+ * поддержка становится новым сопротивлением» работает только при сохранении
+ * исходной роли каждой полосы). Совместимость сохраняется, если хотя бы у
+ * одной стороны нет bookBand или роли совпадают.
+ */
+export function canMergeClusters(
+  existing: ZoneClusterData,
+  incoming: { level: number; bookBand?: BookBandGeom },
+): boolean {
+  const eb = existing.bookBand;
+  const ib = incoming.bookBand;
+  if (!eb || !ib) return true;
+  if (eb.role === ib.role) return true;
+  // Пересечение полос (строгое): разноролевые пересекающиеся книжные зоны
+  // не сливаем — каждая несёт свою хронологию пробоя/флипа.
+  return !(eb.lo < ib.hi && ib.lo < eb.hi);
+}
+
+/**
  * Кластеризация уровней: если новый уровень попадает в зону уже существующего
  * (|Δ| / existing <= tolerance), он не создаёт новый уровень, а усиливает старый.
  * Изменяет map на месте. Возвращает true, если уровень был слит с существующим.
@@ -179,6 +203,25 @@ export function addLevelToMap(
   // Настройка проекта (точная книжная геометрия важнее confluence-голосования;
   // правило множества приёмов ЯС ч. II численных порогов не задаёт).
   const hit = options.keepSeparate ? undefined : findClusterZone(map, level, tolerance);
+  if (hit !== undefined && !canMergeClusters(map.get(hit)!, { level, bookBand: options.bookBand })) {
+    // F2/N3: разноролевые пересекающиеся книжные полосы не сливаем — каждая
+    // несёт свою хронологию пробоя/флипа (см. canMergeClusters). Уровень
+    // создаётся отдельным кластером; возврат false согласован с концом функции.
+    map.set(level, {
+      reasons: [reason],
+      touches: touchesCount ?? 1,
+      lastTouch: touchTime,
+      sources: options.source ? [options.source] : [],
+      halfWidth: options.halfWidth,
+      formedAt: options.formedAt ?? touchTime,
+      startCheckIndex: options.startCheckIndex,
+      bookBand: options.bookBand,
+      bandBreakIndex: options.bandBreakIndex,
+      keepSeparate: options.keepSeparate,
+      touchVolumeSum: options.touchVolumeSum,
+    });
+    return false;
+  }
   if (hit !== undefined) {
     const data = map.get(hit)!;
     data.reasons.push(reason);

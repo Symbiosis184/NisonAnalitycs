@@ -12,7 +12,7 @@
 import { Candle } from './candle';
 import { sma } from './indicators';
 import {
-  findSwings, addLevelToMap, dedupeZones, firstOwnBreakIndex,
+  findSwings, addLevelToMap, dedupeZones, firstOwnBreakIndex, canMergeClusters,
   type BookBandGeom, type BookBandRole, type ZoneClusterData, type ZoneSource,
 } from './levels';
 import { detectGaps } from './gaps';
@@ -364,22 +364,29 @@ export class ZoneVoter {
     // свингов). Заполняется перед dedupeLinked (фаза 2). Настройка проекта, не
     // из книг.
     const flippedRawSet = new Set<Zone>();
+    // F2/N4 (настройка проекта, не из книг): единый детерминированный индекс
+    // ПЕРВОГО СОБСТВЕННОГО закрытия полосы за её дальней границей.
+    // Используется ВЕЗДЕ (coveredByEarlierBand, routeBookZones) — иначе две
+    // функции получали разные индексы одной и той же хронологии:
+    //  - bandBreakIndex из levels.dedupeZones вычисляется по объединённой
+    //    границе слитого кластера (для полосы [99.5…101.5] — close<99.35, т.е.
+    //    bar 46), тогда как собственный скан по своей границе даёт bar 40;
+    //  - при расхождении тай-брейк coveredByEarlierBand выбирал «несущую»
+    //    полосу не согласно реальной хронологии, и легитимный полярный флип
+    //    терялся (падающий тест задачи 2).
+    // Приоритет — собственный пересчёт от startCheckIndex (только закрытия
+    // ПОСЛЕ формации, ЗГ гл. 2); bandBreakIndex — резерв, если пересчёт ничего
+    // не нашёл, и только если он не раньше формации (иначе look-ahead).
     const ownBreakIdx = (z: Zone): number => {
       if (!z.bookBand) return -1;
-      // F2/N4 (настройка проекта, согласование конвенции с polarityStatus):
-      // для полосы со СВОИМ startCheckIndex собственные закрытия считаются
-      // строго от бара, следующего за баром формации. Поле bandBreakIndex
-      // заполняется в levels.dedupeZones и может относиться к ДРУГОЙ полосе
-      // слитого кластера — если её индекс раньше нашего startCheckIndex,
-      // это событие ДО формации данной зоны (look-ahead), использовать его
-      // нельзя. routeBookZones при breakIdx < startCheckIndex сканирует
-      // полосу сама — здесь поступаем так же: возвращаем -1.
       const sci = z.bookBand.startCheckIndex ?? 0;
-      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) {
-        return z.bandBreakIndex >= sci ? z.bandBreakIndex : -1;
-      }
       const { startCheckIndex, ...band } = z.bookBand;
-      return firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
+      const scan = firstOwnBreakIndex(candles, [band], sci, params.breakPct);
+      if (scan >= 0) return scan;
+      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0 && z.bandBreakIndex >= sci) {
+        return z.bandBreakIndex;
+      }
+      return -1;
     };
     const coveredByEarlierBand = (z: Zone): boolean => {
       if (!z.bookBand) return false;
@@ -392,12 +399,9 @@ export class ZoneVoter {
       // для неё не является собственным фактом — зона живёт со момента
       // формирования (ЗГ гл. 2), подавление запрещено.
       const zSci = z.bookBand.startCheckIndex ?? 0;
-      let zi = -1;
-      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0) zi = z.bandBreakIndex;
-      else {
-        const { startCheckIndex, ...band } = z.bookBand;
-        zi = firstOwnBreakIndex(candles, [band], startCheckIndex ?? 0, params.breakPct);
-      }
+      // F2/N4: единый индекс собственного закрытия (см. ownBreakIdx) — тот же,
+      // что использует routeBookZones, иначе тай-брейк расходится с флипом.
+      const zi = ownBreakIdx(z);
       if (zi < 0 || zi < zSci) return false;
       // Подавление допускается только внутри ОДНОЙ корзины (support/role).
       // Настройка проекта, не из книг.
@@ -549,32 +553,15 @@ export class ZoneVoter {
     };
 
     // F2/N4 (настройка проекта, не из книг): собственный подтверждённый пробой
-    // полосы. Приоритет — ПЕРЕСЧЁТ по собственной полосе z.bookBand строго от
-    // её startCheckIndex (look-ahead исключён, ЗГ гл. 2 «только закрытия после
-    // формации»); поле bandBreakIndex из levels.dedupeZones может относиться к
-    // ДРУГОЙ полосе слитого кластера и используется только как резерв, если
-    // пересчёт ничего не нашёл. Без этого ранний чужой bbi подменял фазу
-    // «пробой → возврат → удержание» более поздней полосы (падающий тест
+    // полосы делегируется ЕДИНОМУ ownBreakIdx (см. выше) — та же функция для
+    // coveredByEarlierBand и routeBookZones. Приоритет — пересчёт по собственной
+    // полосе строго от startCheckIndex (look-ahead исключён, ЗГ гл. 2 «только
+    // закрытия после формации»); bandBreakIndex из levels.dedupeZones — только
+    // резерв (вычисляется по объединённой границе кластера и может расходиться
+    // с собственным сканом; без унификации тай-брейк подавления выбирал не ту
+    // «несущую» полосу, и легитимный полярный флип терялся — падающий тест
     // задачи 2 «возврат снизу и удержание»).
-    const ownConfirmedBreak = (z: Zone): number => {
-      const sci = z.bookBand!.startCheckIndex ?? 0;
-      const { startCheckIndex, ...band } = z.bookBand!;
-      const role = band.role;
-      // F2/N4 (look-ahead): последний бар окна может БЫТЬ баром-формацией
-      // полосы (sci >= candles.length при урезанном окне) — его закрытие не
-      // является событием ПОСЛЕ формации, скан от sci это исключает.
-      let scan = -1;
-      for (let i = Math.max(0, sci); i < candles.length; i++) {
-        const c = candles[i];
-        if (role === 'support' && c.close < band.lo * (1 - params.breakPct)) { scan = i; break; }
-        if (role === 'resistance' && c.close > band.hi * (1 + params.breakPct)) { scan = i; break; }
-      }
-      if (scan >= 0) return scan;
-      if (z.bandBreakIndex !== undefined && z.bandBreakIndex >= 0 && z.bandBreakIndex >= sci) {
-        return z.bandBreakIndex;
-      }
-      return -1;
-    };
+    const ownConfirmedBreak = (z: Zone): number => ownBreakIdx(z);
 
     const dedupeLinked = (zones: Zone[]): Zone[] => zones.filter((z) => !coveredByEarlierBand(z));
 
@@ -1153,7 +1140,43 @@ export class ZoneVoter {
         bands.push({ index: i, lo: mid, hi: c.high, role: 'resistance', shadowOnly: (c.high - mid) > c.body });
       }
     }
-    return bands;
+    // F2/N4 (настройка проекта, не из книг): проекция полос на карту уровней.
+    // Если две полосы пересекаются по диапазону и имеют ОДНУ роль, более
+    // поздняя полоса не может быть выдана как отдельный уровень: при
+    // маршрутизации она неизбежно подавляется более ранней связанной полосой
+    // (coveredByEarlierBand), и её собственный пробой/флип теряется. Чтобы
+    // хронология «пробой → возврат → удержание» (ЗГ гл. 2) считалась по
+    // единой объединённой полосе, пересекающиеся одно-ролевые полосы
+    // сливаются здесь же — в ЕДИНОМ источнике (N1): зоны и подавление всегда
+    // используют один и тот же список. Это же слияние обеспечивает инвариант
+    // N3 («в выдаче нет двух книжных зон ближе 0.5%») для long-body полос.
+    //
+    // F2/N4 (уточнение): слияние ГЕОМЕТРИИ (lo/hi) выполняется, но индекс
+    // формации остаётся У РАННЕЙШЕГО бара-образователя. Иначе маршрут
+    // routeBookZones сканировал бы закрытия только ПОСЛЕ позднего бара и
+    // терял фазы «пробой → возврат → удержание», начатые сразу после раннего
+    // (падающий тест задачи 2). Тай-брейк coveredByEarlierBand согласован:
+    // несущая полоса — та, что раньше пробила свою ДАЛЬНЮЮ границу; здесь это
+    // ранняя полоса, её sci и сохраняется.
+    const merged: typeof bands = [];
+    for (const b of bands) {
+      let joined = false;
+      for (let k = merged.length - 1; k >= 0; k--) {
+        const m = merged[k]!;
+        if (m.role !== b.role) continue;
+        // Пересечение диапазонов полос (строгое: касание границ не сливаем).
+        if (m.lo < b.hi && b.lo < m.hi) {
+          m.lo = Math.min(m.lo, b.lo);
+          m.hi = Math.max(m.hi, b.hi);
+          // Индекс формации — минимальный (ранняя полоса несёт хронологию).
+          m.index = Math.min(m.index, b.index);
+          joined = true;
+          break;
+        }
+      }
+      if (!joined) merged.push({ ...b });
+    }
+    return merged;
   }
 
   /**
