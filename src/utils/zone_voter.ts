@@ -380,7 +380,15 @@ export class ZoneVoter {
       // вверх bar'ом 23, а long-body полоса поддержки пробита вниз позже):
       // живая зона окна не должна удаляться из своей корзины из-за чужой
       // полосы противоположного направления.
-      const allBook = z.bookBand.role === 'support' ? bookSupRaw : bookResRaw;
+      // Роль-ориентированное множество: сравниваются только полосы с ОДНОЙ И
+      // ТОЙ ЖЕ книжной ролью (настройка проекта, не из книг). Разнородные
+      // полосы (например, дожи-сопротивление [99.5…100.8] и long-body
+      // поддержка [99.5…101.5]) — это разные факты, подавлять их друг другом
+      // нельзя.
+      const sameRole = (o: Zone): boolean =>
+        o.bookBand !== undefined && o.bookBand.role === z.bookBand!.role;
+      const allBook = (z.bookBand.role === 'support' ? bookSupRaw : bookResRaw)
+        .filter(sameRole);
       // N2/F2-согласование: подавление «связанным более ранним пробоем» допустимо
       // только если ранняя полоса действительно ЖИВАЯ в своей исходной роли.
       // Если она была пробита и ушла во флип (полярность ЯС гл. 11), её старый
@@ -437,13 +445,22 @@ export class ZoneVoter {
       const lastHolds = polRole === 'support'
         ? lastCandle.close >= band.lo * (1 - params.breakPct)
         : lastCandle.close <= band.hi * (1 + params.breakPct);
+      // F2 (настройка проекта): бар возврата = КАСАНИЕ полосы (high >= lo &&
+      // low <= hi) И ЗАКРЫТИЕ за полосой (для polRole='resistance' — close <
+      // lo: цена вернулась к пробитой поддержке снизу и отвергнута — ЯС гл. 11
+      // «прежняя поддержка становится новым сопротивлением»; зеркально для
+      // polRole='support'). Требование закрытия обязательно: без него любой
+      // бар, просто проткнувший полосу тенью при удержании цены по ту сторону,
+      // ошибочно считался бы возвратом. Финальная проверка удержания —
+      // lastHolds по последнему закрытию (ЗГ гл. 2 — «пока цены закрытия
+      // держатся выше поддержки, она остается в силе»).
       let returnIdx = -1;
       for (let i = breakIdx + 1; i < candles.length; i++) {
         const c = candles[i];
-        if (polRole === 'support') {
-          if (c.high >= band.lo && c.low <= band.hi && c.close > band.hi) { returnIdx = i; break; }
-        } else {
-          if (c.high >= band.lo && c.low <= band.hi && c.close < band.lo) { returnIdx = i; break; }
+        if (c.high >= band.lo && c.low <= band.hi) {
+          if (polRole === 'resistance' ? c.close < band.lo : c.close > band.hi) {
+            returnIdx = i; break;
+          }
         }
       }
       if (returnIdx < 0) return { held: false, reBreak: false, revertToOriginal: false };
@@ -554,14 +571,23 @@ export class ZoneVoter {
     //    терялся бы вместе с зоной — см. комментарий N2 ниже).
     //  фаза 2 — dedupeLinked по этому множеству, затем финальная маршрутизация
     //    отфильтрованных списков в итоговые корзины.
+    // Фаза 1: сырые полосы → временные корзины alive/flipped. В issued попадают
+    // только реально выдаваемые зоны (живые в своей роли, флипнутые и вернувшиеся
+    // к исходной роли — см. polarityStatus/revertToOriginal).
+    const preSupAlive: Zone[] = []; const preResAlive: Zone[] = [];
+    const preSupFlip: Zone[] = []; const preResFlip: Zone[] = [];
     const issued: Zone[] = [];
-    routeBookZones(bookSupRaw, 'support', bookSupportAlive, bookResistanceAlive, issued);
-    routeBookZones(bookResRaw, 'resistance', bookResistanceAlive, bookSupportAlive, issued);
-    issuedSet = new Set<Zone>(issued);
+    // Ключевая тонкость: flipped.push кладёт флипнутую зону в корзину
+    // ПРОТИВОПОЛОЖНОЙ исходной роли (support-полоса → flipped=сопротивление),
+    // поэтому вызов routeBookZones(bookSupRaw, 'support', …) должен передавать
+    // корзины так: alive = поддержка, flipped = сопротивление.
+    routeBookZones(bookSupRaw, 'support', preSupAlive, preResFlip, issued);
+    routeBookZones(bookResRaw, 'resistance', preResAlive, preSupFlip, issued);
+    issuedSet = new Set<Zone>([...preSupAlive, ...preResAlive, ...preSupFlip, ...preResFlip]);
+    // Фаза 2: подавление связанным более ранним пробоем — только полосами из
+    // фактической выдачи (issuedSet), затем финальная маршрутизация.
     const bookSup = dedupeLinked(bookSupRaw);
     const bookRes = dedupeLinked(bookResRaw);
-    bookSupportAlive.length = 0;
-    bookResistanceAlive.length = 0;
     routeBookZones(bookSup, 'support', bookSupportAlive, bookResistanceAlive, issued);
     routeBookZones(bookRes, 'resistance', bookResistanceAlive, bookSupportAlive, issued);
 
@@ -1064,13 +1090,15 @@ export class ZoneVoter {
     resMap: Map<number, ZoneClusterData>,
     params: ZoneParams
   ) {
-    // F2 (приведение к конвенции остальных источников): полосы строятся по
-    // ОКНУ lookback (как в addPolarityLevels/addTouchBasedLevels), индексы
-    // startCheckIndex/bandBreakIndex — локальные для этого окна. Раньше зоны
-    // строились по полному массиву с глобальными индексами, а скан возврата
-    // при маршрутизации шёл по окну — из-за этого фазы «пробой → возврат →
-    // удержание» не совпадали и легитимный полярный флип (ЗГ гл. 2 / ЯС гл. 11)
-    // терялся. Настройка проекта (конвенция окон), книжная геометрия не менялась.
+    // F2/N1 (конвенция индексов): полосы строятся по ОКНУ lookback (как в
+    // addPolarityLevels/addTouchBasedLevels), но индексы startCheckIndex/
+    // bandBreakIndex — ГЛОБАЛЬНЫЕ для массива candles: все сканеры маршрутизации
+    // (ownBreakIdx, coveredByEarlierBand, routeBookZones/polarityStatus)
+    // работают по ПОЛНОМУ массиву candles. Если хранить локальные индексы окна,
+    // они читаются как глобальные и фазы «пробой → возврат → удержание»
+    // сдвигаются на startIdx баров вперёд — легитимный полярный флип теряется.
+    // Конвенция согласована с addWindowLevels (gi()-сдвиг). Настройка проекта,
+    // книжная геометрия полос не менялась.
     // F2 (приведение к конвенции остальных источников): полосы строятся по ОКНУ
     // lookback (как в addPolarityLevels/addTouchBasedLevels), индексы
     // startCheckIndex/bandBreakIndex — ГЛОБАЛЬНЫЕ для массива candles: все
@@ -1092,9 +1120,11 @@ export class ZoneVoter {
       // нижнюю/верхнюю тень (shadowOnly), зоной НЕ выдаются — они также
       // исключаются из списка подавления (N1: единый источник для зон и для
       // suppression). См. bookLongBodyBands.
-      // b.index — ЛОКАЛЬНЫЙ индекс окна win; все индексы ниже (startCheckIndex,
-      // bandBreakIndex) тоже локальны для win и согласованы со сканами,
-      // работающими по win (ownBreakIdx/coveredByEarlierBand/routeBookZones).
+
+      // b.index — ЛОКАЛЬНЫЙ индекс окна win; gi(b.index) переводит его в
+      // глобальный индекс candles (конвенция addWindowLevels). Все поля
+      // startCheckIndex/bandBreakIndex ниже хранятся ГЛОБАЛЬНЫМИ индексами.
+
       if (b.shadowOnly) continue;
       const c = win[b.index]!;
       {
