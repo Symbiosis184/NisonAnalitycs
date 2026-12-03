@@ -201,8 +201,15 @@ export class ZoneVoter {
 
     const params = { ...ZONE_PARAMS[tfKey], ...(overrides ?? {}) };
     // ЗАДАЧА 8: дожи как источник зон — по умолчанию ВЫКЛЮЧЕН; включается
-    // только явным флагом среды (проектный способ активации, не из книг).
-    if (typeof process !== 'undefined' && process.env?.NISON_DOJI_ZONES === '1') {
+    // только явным флагом (проектный способ активации, не из книг).
+    // МЕЛОЧЬ: process.env не работает в браузерной сборке Vite — читаем и
+    // import.meta.env (VITE_NISON_DOJI_ZONES), и overrides.dojiZones (уже
+    // объединены выше), и process.env для Node/тестов.
+    const dojiEnvFlag =
+      (typeof process !== 'undefined' && process.env?.NISON_DOJI_ZONES === '1') ||
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ((import.meta as any)?.env?.VITE_NISON_DOJI_ZONES === '1');
+    if (dojiEnvFlag) {
       params.dojiZones = true;
     }
     const supMap = new Map<number, ZoneClusterData>();
@@ -354,6 +361,7 @@ export class ZoneVoter {
       }
       if (zi < 0) return false;
       // Подавление допускается только внутри ОДНОЙ корзины (support/role).
+      // Настройка проекта, не из книг.
       // Полоса противоположной роли с более ранним собственным закрытием —
       // это ДРУГОЙ факт пробоя (например, окно вниз [100.5…102] пробито
       // вверх bar'ом 23, а long-body полоса поддержки пробита вниз позже):
@@ -368,6 +376,7 @@ export class ZoneVoter {
         // факт пробоя именно z (ЗГ гл. 2), а не связанное событие. Иначе
         // живая зона (например, окно [100…102] с close=98 над его lo)
         // ошибочно удалялась бы из корзины.
+        // epsilon 1e-9 и критерий «полного накрытия» — настройка проекта, не из книг.
         const covers =
           o.bookBand.lo <= z.bookBand!.lo + 1e-9 && o.bookBand.hi >= z.bookBand!.hi - 1e-9;
         if (!covers) return;
@@ -377,6 +386,7 @@ export class ZoneVoter {
         // Тай-брейк при ОДНОМ связанном закрытии (один и тот же пробой уровня,
         // напр. обе long-body полосы bar 46): остаётся более ранняя/широкая
         // полоса — именно она несёт полярность, дубликаты подавляются.
+        // Сам тай-брейк по formedAt/ширине — настройка проекта, не из книг.
         else if (
           o.formedAt < z.formedAt ||
           (o.formedAt === z.formedAt &&
@@ -654,8 +664,12 @@ export class ZoneVoter {
         }
       }
 
-      const asSupport = supTouches > 0 && zone.level <= price;
-      const asResistance = resTouches > 0 && zone.level >= price;
+      // МЕЛОЧЬ (приведение к lastClose): классификация источника по ПОСЛЕДНЕМУ
+      // ЗАКРЫТИЮ, а не по live-цене — финальная классификация в collect() тоже
+      // идёт по lastClose; только закрытые бары (без look-ahead).
+      const lastCloseSrc = candles.length > 0 ? candles[candles.length - 1].close : price;
+      const asSupport = supTouches > 0 && zone.level <= lastCloseSrc;
+      const asResistance = resTouches > 0 && zone.level >= lastCloseSrc;
 
       if (asSupport) {
         addLevelToMap(
@@ -754,7 +768,10 @@ export class ZoneVoter {
         const maVal = ma[ma.length - 1];
         if (Number.isNaN(maVal)) continue;
 
-        if (maVal <= price) {
+        // МЕЛОЧЬ: классификация MA по последнему ЗАКРЫТИЮ, а не live-price
+        // (финал в collect() тоже по lastClose). Настройка проекта.
+        const lastCloseMa = candles[candles.length - 1]?.close ?? price;
+        if (maVal <= lastCloseMa) {
           addLevelToMap(supMap, maVal, `MA${period}`, lastTime, tolerance, 1, { source: 'ma' });
         } else {
           addLevelToMap(resMap, maVal, `MA${period}`, lastTime, tolerance, 1, { source: 'ma' });
@@ -768,8 +785,10 @@ export class ZoneVoter {
    * Книга (ЯС гл. 15, глоссарий): «кульминация продаж — резкое падение цены на
    * фоне большого объема торгов ПОСЛЕ периода длительного снижения»;
    * «выпуск пара — разворот... после сильного и быстрого движения цены».
-   * Поэтому бычий климакс (большой объём + белая свеча) считается ТОЛЬКО после
-   * предшествующего спада (→ бычий контекст), медвежий — только после ралли.
+   * Поэтому бычий сигнал (большой объём + белая свеча после спада) — это
+   * «кульминация продаж» (selling climax, ЯС Глоссарий Б); медвежий (большой
+   * объём + чёрная свеча после ралли) — «выпуск пара» (blow-off). F5: термины
+   * по Глоссарию Б (раньше были перепутаны местами в текстах причин).
    * ВАЖНО (проектная операционализация, НЕ из книг):
    *  - правило «экстремум климакса (low/high свечи) = зона S/R» книгами не задаётся;
    *  - порог объёма 2×avg(60) — настройка проекта, в книгах числа нет;

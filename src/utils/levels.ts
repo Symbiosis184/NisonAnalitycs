@@ -159,7 +159,14 @@ export function addLevelToMap(
   touchesCount?: number,
   options: ZoneClusterOptions = {},
 ): boolean {
-  const hit = findClusterZone(map, level, tolerance);
+  // F6: входящий уровень с keepSeparate (книжная полоса длинного тела / окно)
+  // НЕ должен сливаться В уже существующий кластер — иначе центр смещается и
+  // halfWidth разбухает до покрывающей, а книжная геометрия полосы искажается.
+  // findClusterZone ниже пропускает кластеры-ЦЕЛИ с keepSeparate (шаг защиты со
+  // стороны существующих), но не защищал сам книжный уровень от поглощения.
+  // Настройка проекта (точная книжная геометрия важнее confluence-голосования;
+  // правило множества приёмов ЯС ч. II численных порогов не задаёт).
+  const hit = options.keepSeparate ? undefined : findClusterZone(map, level, tolerance);
   if (hit !== undefined) {
     const data = map.get(hit)!;
     data.reasons.push(reason);
@@ -263,7 +270,10 @@ export function dedupeZones<T extends ZoneClusterData>(
     levels: number[];
     data: T;
     widths: Array<{ level: number; halfWidth?: number }>;
-    bands: Array<{ level: number; band: BookBandGeom }>;
+    // N4: вместе с полосой храним её собственный индекс начала проверки
+    // (startCheckIndex), чтобы firstOwnBreakIndex не сканировал бары ДО
+    // формации полосы (латентный look-ahead при fromIdx=0).
+    bands: Array<{ level: number; band: BookBandGeom; fromIdx: number }>;
   }> = [];
   for (const [level, data] of sorted) {
     const last = clusters[clusters.length - 1];
@@ -274,7 +284,7 @@ export function dedupeZones<T extends ZoneClusterData>(
       clusters.push({
         levels: [level],
         widths: [{ level, halfWidth: data.halfWidth }],
-        bands: data.bookBand ? [{ level, band: data.bookBand }] : [],
+        bands: data.bookBand ? [{ level, band: data.bookBand, fromIdx: data.startCheckIndex ?? 0 }] : [],
         data: {
           ...data,
           reasons: [...data.reasons],
@@ -319,7 +329,7 @@ export function dedupeZones<T extends ZoneClusterData>(
         last!.data.startCheckIndex = Math.min(
           last!.data.startCheckIndex ?? data.startCheckIndex, data.startCheckIndex);
       }
-      if (data.bookBand) last!.bands.push({ level, band: data.bookBand });
+      if (data.bookBand) last!.bands.push({ level, band: data.bookBand, fromIdx: data.startCheckIndex ?? 0 });
       // ЗАДАЧА 9: суммарный относительный объём касаний при слиянии кластеров.
       if (data.touchVolumeSum !== undefined) {
         last!.data.touchVolumeSum =
@@ -329,7 +339,7 @@ export function dedupeZones<T extends ZoneClusterData>(
       clusters.push({
         levels: [level],
         widths: [{ level, halfWidth: data.halfWidth }],
-        bands: data.bookBand ? [{ level, band: data.bookBand }] : [],
+        bands: data.bookBand ? [{ level, band: data.bookBand, fromIdx: data.startCheckIndex ?? 0 }] : [],
         data: {
           ...data,
           reasons: [...data.reasons],
@@ -370,8 +380,16 @@ export function dedupeZones<T extends ZoneClusterData>(
     // перекрывающейся полосы, — этот факт теряется при min(startCheckIndex).
     let bandBreakIndex: number | undefined = cluster.data.bandBreakIndex;
     if (candles && cluster.bands.length > 0 && bandBreakIndex === undefined) {
-      const idx = firstOwnBreakIndex(candles, cluster.bands.map((b) => b.band), 0, breakPct);
-      if (idx >= 0) bandBreakIndex = idx;
+      // N4: каждая полоса проверяется СО СВОЕГО startCheckIndex (индекс бара,
+      // следующего за сформировавшим полосу). Раньше сюда передавался fromIdx=0
+      // для всех полос, и закрытие ДО формации полосы засчитывалось как пробой
+      // (латентный look-ahead). Берём минимум по собственным пробоям полос.
+      let best = -1;
+      for (const b of cluster.bands) {
+        const idx = firstOwnBreakIndex(candles, [b.band], b.fromIdx, breakPct);
+        if (idx >= 0 && (best < 0 || idx < best)) best = idx;
+      }
+      if (best >= 0) bandBreakIndex = best;
     }
     map.set(Math.round(avg * 1e8) / 1e8, {
       ...cluster.data,
