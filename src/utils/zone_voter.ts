@@ -219,6 +219,10 @@ export class ZoneVoter {
     };
 
     // 1. Касательная классификация: уровень + число касаний ценой после его образования
+    // N2: подавление свинг-зон книжными полосами выполняется пост-фильтром ПОСЛЕ
+    // маршрутизации книжных зон (см. bookIssuedSuppression ниже) — здесь
+    // предикат не передаётся, чтобы полосы, скрытые при маршрутизации (пробой
+    // без возврата), не «съедали» свинг-уровень из обеих корзин.
     this.addTouchBasedLevels(price, candles, supMap, resMap, params, zoneHalfWidth);
 
     // 2. Полярность: пробитые уровни меняют роль
@@ -272,9 +276,12 @@ export class ZoneVoter {
 
     // Порог значимости адаптивен к ТФ
     const minTouches = tfKey === 'intraday' || tfKey === 'scalp' ? 2 : 1;
+    // F3: книжные зоны (bookBand: длинное тело ЗГ гл. 2, окно ЯС гл. 7/ЗГ гл. 3,
+    // дожи ЯС гл. 8) валидны С МОМЕНТА ФОРМИРОВАНИЯ — порог minTouches к ним не
+    // применяется (раньше одиночная long-body/doji-зона глушилась на младших ТФ).
     const significant = (z: Zone) =>
-      z.sources.includes('window') || z.touches >= minTouches ||
-      z.votes >= this.STRONG_ZONE_MIN_VOTES;
+      z.bookBand !== undefined || z.sources.includes('window') ||
+      z.touches >= minTouches || z.votes >= this.STRONG_ZONE_MIN_VOTES;
 
     const lastClose = lastCandle?.close ?? price;
 
@@ -387,12 +394,25 @@ export class ZoneVoter {
      * Хронология полярности для книжной полосы: после индекса пробоя нужен
      * возврат к полосе и удержание её с той стороны (для пробитой поддержки —
      * цена сверху: high касается зоны, close остаётся выше дальней границы;
-     * зеркально для сопротивления). lastClose также должен быть за полосой.
+     * зеркально для сопротивления).
+     * F2 (ЗГ гл. 2 — «пока цены закрытия держатся выше поддержки, она остается
+     * в силе»): ПОСЛЕДНЕЕ закрытие также обязано быть на стороне новой роли, в
+     * той же конвенции дальней границы, что и скан пробоя:
+     *   поддержка → lastClose >= band.lo*(1-breakPct);
+     *   сопротивление → lastClose <= band.hi*(1+breakPct).
+     * Проверка выполняется здесь (в коде), а не только в комментарии — раньше
+     * комментарий обещал её, но тело функции проверяло лишь бары возврата.
      */
     const polarityReturnHeld = (
       band: BookBand, breakIdx: number, polRole: 'support' | 'resistance',
     ): boolean => {
       if (lastCandle === undefined) return false;
+      // F2: последнее закрытие должно удерживать новую роль (та же конвенция
+      // дальней границы, что и в скане пробоя firstOwnBreakIndex).
+      const lastHolds = polRole === 'support'
+        ? lastCandle.close >= band.lo * (1 - params.breakPct)
+        : lastCandle.close <= band.hi * (1 + params.breakPct);
+      if (!lastHolds) return false;
       for (let i = breakIdx + 1; i < candles.length; i++) {
         const c = candles[i];
         if (polRole === 'support') {
@@ -446,6 +466,25 @@ export class ZoneVoter {
     routeBookZones(bookSup, 'support', bookSupportAlive, bookResistanceAlive);
     routeBookZones(bookRes, 'resistance', bookResistanceAlive, bookSupportAlive);
 
+    // N2 (настройка проекта, не из книг): пост-фильтр подавления свинг-зон —
+    // только по ФАКТИЧЕСКИ ВЫДАННЫМ книжным полосам (alive + flipped).
+    // Раньше подавление шло по факту пробоя полосы ещё до маршрутизации;
+    // если полоса была пробита без возврата (книжная зона скрыта), уровень
+    // пропадал из обеих корзин. КНИГА (ЯС гл. 11): прежний экстремум остаётся
+    // ориентиром сам по себе — в этом случае свинг сохраняется.
+    const issuedBookBands: Array<{ lo: number; hi: number }> = [
+      ...bookSupportAlive, ...bookResistanceAlive,
+    ].filter((z) => z.bookBand !== undefined).map((z) => ({
+      lo: z.bookBand!.lo, hi: z.bookBand!.hi,
+    }));
+    const swingSuppressedByIssuedBook = (zone: Zone): boolean => {
+      if (zone.bookBand || !zone.sources.includes('swing')) return false;
+      const zoneLo = zone.level - zone.halfWidth;
+      const zoneHi = zone.level + zone.halfWidth;
+      return issuedBookBands.some((b) =>
+        b.lo <= zoneHi && zoneLo <= b.hi && (b.lo >= zoneLo || b.hi <= zoneHi));
+    };
+
     // ЗАДАЧА 3: для НЕкнижных зон роль остаётся корзиной источника + позиция
     // последней ЗАКРЫТОЙ цены относительно полосы (не live-price из аргумента).
     const inOwnRole = (z: Zone, role: BookBandRole): boolean => {
@@ -471,12 +510,14 @@ export class ZoneVoter {
 
     const support = allSupport
       .filter(significant)
+      .filter((z) => !swingSuppressedByIssuedBook(z)) // N2 (настройка проекта)
       .sort(significance)
       .slice(0, this.MAX_ZONES_PER_SIDE)
       .sort((a, b) => b.level - a.level);
 
     const resistance = allResistance
       .filter(significant)
+      .filter((z) => !swingSuppressedByIssuedBook(z)) // N2 (настройка проекта)
       .sort(significance)
       .slice(0, this.MAX_ZONES_PER_SIDE)
       .sort((a, b) => a.level - b.level);
@@ -518,6 +559,10 @@ export class ZoneVoter {
     resMap: Map<number, ZoneClusterData>,
     params: ZoneParams,
     zoneHalfWidth: (level: number) => number,
+    // N2 (настройка проекта, не из книг): предикат подавления свинг-зоны по
+    // фактически ВЫДАННЫМ книжным полосам; передаётся из collect() после
+    // маршрутизации routeBookZones.
+    suppressionPredicate?: (zoneLo: number, zoneHi: number) => boolean,
   ) {
     const lookback = Math.min(params.lookback, candles.length);
     const tol = params.tolerance;
@@ -558,42 +603,26 @@ export class ZoneVoter {
       return lb.reduce((s, c) => s + c.volume, 0) / Math.max(1, lb.length);
     })();
 
-    // ЗАДАЧА 2 (полярность книжных полос): индексы ПЕРВЫХ СОБСТВЕННЫХ закрытий
-    // длинных тел за их дальней границей. Если свинг-зона перекрывается с такой
-    // полосой так, что дальняя граница полосы (закрытие за которую и есть
-    // подтверждённый пробой) лежит ВНУТРИ диапазона зоны, — это тот же связанный
-    // пробой уровня, а не независимый тест свинга. Такие свинг-зоны подавляются:
-    // иначе после возврата снизу и удержания над зоной в сопротивлении
-    // появляются дубли — отдельная long-body зона (полярность) + свинг-зона
-    // (полярность от addPolarityLevels) той же цены.
-    const coveredBreakBands: Array<{ lo: number; hi: number }> = [];
-    for (let i = 1; i < candles.length; i++) {
-      const c = candles[i];
-      const prev = candles[i - 1];
-      if (!prev || !(prev.body > 0) || !c.isLongCandle) continue;
-      if (!(c.body >= 3 * prev.body)) continue;
-      const mid = (c.open + c.close) / 2;
-      const band: BookBand = c.isBullish
-        ? { lo: c.low, hi: mid, role: 'support' }
-        : { lo: mid, hi: c.high, role: 'resistance' };
-      // Полоса считается «связанно пробитой» только если её собственный
-      // подтверждённый пробой по закрытию действительно состоялся.
-      const idx = firstOwnBreakIndex(candles, [band], i + 1, params.breakPct);
-      if (idx >= 0) coveredBreakBands.push({ lo: band.lo, hi: band.hi });
-    }
+    // N1: единый список книжных полос длинных тел (bookLongBodyBands) — тот же,
+    // из которого addLongBodyLevels формирует зоны; дублирующий гейт удалён.
+    // N2: само подавление перенесено в collect() (пост-фильтр по фактически
+    // выданным книжным зонам), поэтому здесь полосы не сканируются на пробой.
     const coveredByBookBreak = (level: number, halfWidth: number): boolean => {
+      if (!suppressionPredicate) return false;
       const zoneLo = level - halfWidth;
       const zoneHi = level + halfWidth;
-      return coveredBreakBands.some((b) =>
-        b.lo <= zoneHi && zoneLo <= b.hi && (b.lo >= zoneLo || b.hi <= zoneHi));
+      return suppressionPredicate(zoneLo, zoneHi);
     };
 
     for (const zone of zoneDefs) {
       const hwCenter = zoneHalfWidth(zone.level);
       const spread = Math.max(...zone.members.map((m) => Math.abs(m - zone.level)));
       const halfWidth = hwCenter + spread;
-      // Связанный пробой: свинг-зона, перекрывающая дальнюю границу пробитой
-      // книжной полосы, не подаётся отдельным уровнем (см. комментарий выше).
+      // Связанный пробой (N2): свинг-зона подавляется только если перекрывается
+      // с книжной полосой, ФАКТИЧЕСКИ ВЫДАННОЙ зоной после маршрутизации
+      // (см. suppressionPredicate в collect()). КНИГА (ЯС гл. 11): прежний
+      // экстремум остаётся ориентиром сам по себе — если полоса пробита, но
+      // возврата/удержания не было и книжная зона скрыта, свинг НЕ подавляется.
       if (coveredByBookBreak(zone.level, halfWidth)) continue;
       let supTouches = 0;
       let resTouches = 0;
@@ -773,17 +802,24 @@ export class ZoneVoter {
       const MIN_MOVE = 0.005;
 
       if (c.isBullish && movePct <= -MIN_MOVE) {
-        // Кульминация ПОКУПОК после спада → бычий контекст → поддержка.
+        // F5 (ЯС Глоссарий Б): «Кульминация продаж (Selling Climax) — резкое
+        // падение цены на фоне большого объема торгов после периода длительного
+        // снижения, сменяющееся разворотом вверх». Раньше термин был подписан
+        // как «климакс покупок» — перепутан с зеркальным случаем; логика
+        // детекции не менялась, исправлен только текст (терминология).
         addLevelToMap(
           supMap, c.low,
-          'климакс покупок после спада → поддержка (ЯС гл. 15; экстремум как зона и порог 2×avg — проектная операционализация, не из книг)',
+          'кульминация продаж (selling climax) после спада → бычий контекст → поддержка (ЯС гл. 15, Глоссарий Б; экстремум как зона и порог 2×avg — проектная операционализация, не из книг)',
           c.time, tolerance, 1, { source: 'volume', formedAt: c.time },
         );
       } else if (!c.isBullish && movePct >= MIN_MOVE) {
-        // Выпуск пара (климакс продаж) после ралли → медвежий контекст → сопротивление.
+        // F5 (ЯС Глоссарий Б): «Выпуск пара (Blow-Off) — разворот на вершине…
+        // после сильного и быстрого движения цены в направлении наблюдавшегося
+        // ранее тренда. Выпуск пара обычно сопровождается необычно высоким
+        // объемом торгов». Термин «климакс продаж» здесь был ошибочен.
         addLevelToMap(
           resMap, c.high,
-          'климакс продаж после ралли → сопротивление (ЯС гл. 15; экстремум как зона и порог 2×avg — проектная операционализация, не из книг)',
+          'выпуск пара (blow-off) после ралли → медвежий контекст → сопротивление (ЯС гл. 15, Глоссарий Б; экстремум как зона и порог 2×avg — проектная операционализация, не из книг)',
           c.time, tolerance, 1, { source: 'volume', formedAt: c.time },
         );
       }
@@ -863,7 +899,43 @@ export class ZoneVoter {
   }
 
   /**
+   * N1: ЕДИНЫЙ источник истины для книжных полос длинных тел (ЗГ гл. 2).
+   * Список используется и как зоны (addLongBodyLevels), и как подавляющие
+   * полосы (coveredBreakBands в addTouchBasedLevels) — раньше гейты расходились
+   * (в одном был доп. фильтр isLongCandle/avgBody), из-за чего полоса могла
+   * подавлять свинг-зоны, не будучи выданной как зона.
+   * Книжный критерий (ЗГ гл. 2, глоссарий): «Длина тела должна, как минимум,
+   * втрое превосходить длину предыдущих тел» — только это. Книга прямо
+   * включает в зону нижнюю/верхнюю тень, поэтому проектный фильтр
+   * isLongCandle (body > 0.6*диапазона) из гейта УБРАН: он отсекал ровно те
+   * свечи с большой тенью, для которых глава и написана.
+   * Инженерная защита (не из книг): без предыдущей свечи или при нулевом её
+   * теле отношение к «телу предыдущей» не определено — полосу не формируем.
+   */
+  static bookLongBodyBands(
+    candles: Candle[],
+    params: ZoneParams,
+  ): Array<{ index: number; lo: number; hi: number; role: BookBandRole }> {
+    const bands: Array<{ index: number; lo: number; hi: number; role: BookBandRole }> = [];
+    for (let i = 1; i < candles.length; i++) {
+      const c = candles[i];
+      const prev = candles[i - 1];
+      if (!prev || !(prev.body > 0)) continue; // инженерная защита (не из книг)
+      if (!(c.body >= 3 * prev.body)) continue; // книжный критерий ЗГ гл. 2
+      const mid = (c.open + c.close) / 2;
+      if (c.isBullish) bands.push({ index: i, lo: c.low, hi: mid, role: 'support' });
+      else bands.push({ index: i, lo: mid, hi: c.high, role: 'resistance' });
+    }
+    return bands;
+  }
+
+  /**
    * 5. Длинное тело — ОДНА зона, а не две точки (ЗГ гл. 2, рис. 2.11).
+   * Полосы берутся из ЕДИНОГО источника bookLongBodyBands (N1); гейт — только
+   * книжный критерий «тело >= 3x тела предыдущей свечи» (ЗГ гл. 2, глоссарий).
+   * Проектные фильтры isLongCandle и body > 1.5*avgBody(60) из гейта УБРАНЫ
+   * (F1): avgBody в книгах нет, а isLongCandle отсекал свечи с большой тенью,
+   * которые книга прямо включает в зону («включая и минимум нижней тени»).
    * Цитата: «Откат цен должен встретить поддержку либо на уровне середины
    * длинного белого тела, либо в основании всей белой свечи, включая и нижнюю
    * тень». Глоссарий ЗГ: поддержка «от середины до основания белой свечи
@@ -881,23 +953,12 @@ export class ZoneVoter {
   ) {
     const lookback = Math.min(params.lookback, candles.length);
     const startIdx = candles.length - lookback;
-    const recent = candles.slice(startIdx);
-    // Проектное отклонение: дополнительный числовой фильтр body > 1.5*avgBody(60)
-    // книжным не является (в книгах среднего тела за 60 баров нет).
-    const avgBody = recent.reduce((sum, c) => sum + c.body, 0) / recent.length;
 
-    for (let i = 0; i < recent.length; i++) {
-      const c = recent[i];
-      const globalIdx = startIdx + i;
-      const prev = candles[globalIdx - 1];
-      // Инженерная защита (не из книг): без предыдущей свечи или при нулевом её
-      // теле отношение к «телу предыдущей» не определено — зону не формируем.
-      if (!prev || !(prev.body > 0)) continue;
-      // Книжный критерий ЗГ гл. 2: тело >= 3x тела предыдущей свечи.
-      const isLongByBook = c.body >= 3 * prev.body;
-      // Проектный дополнительный фильтр (помечен выше): сохранён как эвристика,
-      // из книжного критерия убран (книга avgBody не упоминает).
-      if (isLongByBook && c.isLongCandle && c.body > avgBody * 1.5) {
+    for (const b of ZoneVoter.bookLongBodyBands(candles, params)) {
+      const c = candles[b.index]!;
+      const globalIdx = b.index;
+      if (globalIdx < startIdx) continue; // вне окна lookback — зону не выдаём
+      {
         const mid = (c.open + c.close) / 2;
 
         // Индекс бара, СЛЕДУЮЩЕГО за длинной свечой: с него считается пробой
@@ -989,9 +1050,11 @@ export class ZoneVoter {
    * Книга: «Наиболее распространенными уровнями таких коррекций являются
    * 50%-ный, а также 38%-ный и 62%-ный»; коррекция измеряется от КОНКРЕТНОГО
    * движения A→B (рис. 12.1–12.7), а не от безымянного min/max окна.
-   * Подъём low→high → коррекция вниз = поддержка на low + ratio×range;
-   * спад high→low → отскок вверх = сопротивление на той же формуле
-   * low + ratio×range (отсчёт от основания импульса).
+   * Подъём low→high → коррекция вниз = поддержка на high − ratio×range
+   * (отсчёт от КОНЕЧНОЙ точки импульса, ЯС гл. 12: $22,15 − 0,5×3,57 = $20,36);
+   * спад high→low → отскок вверх = сопротивление на low + ratio×range
+   * (прибавление к цене в точке B — основанию спада; раньше формула «отсчёт от
+   * основания» была ошибочна для подъёма: метки 38/62 менялись местами).
    * Операционализация (пометить): пара A/B выбирается по последним двум
    * свингам findSwings за lookback — в книге способ поиска пары не формализован.
    * 23.6% и 78.6% удалены: в ЯС гл. 12 их нет (раньше ошибочно числились
@@ -1026,9 +1089,17 @@ export class ZoneVoter {
 
     for (const ratio of fibRatios) {
       const pctLabel = `${Math.round(ratio * 100)}%`;
-      // Коррекция всегда измеряется от основания импульса: при подъёме —
-      // глубина коррекции вниз, при спаде — высота отскока вверх.
-      const level = impulseLow + range * ratio;
+      // F4 (ЯС гл. 12): глубина коррекции отсчитывается от КОНЕЧНОЙ точки
+      // импульса, а не от основания. Фикстуры книги: подъём A=$18,58 → B=$22,15
+      // (range 3,57): 50% = $20,36 = 22,15 − 0,5×3,57; спаде (разность $76,
+      // основание $357): «При 50%-ной коррекции после спада … сопротивление
+      // должно было проходить примерно на $464 — эта цифра получена путем
+      // прибавления к цене в точке В половины разности между ценами в точках
+      // А и В» → уровень = низ + ratio×range. Подписи рис. 12.1–12.2:
+      // «38%-ная коррекция после подъема от A к B» / «после спада от A к B».
+      const level = isUpImpulse
+        ? impulseHigh - range * ratio   // подъём: коррекция вниз → поддержка
+        : impulseLow + range * ratio;   // спад: отскок вверх → сопротивление
       const reason = `Фибо ${pctLabel} коррекции импульса ${dirTag} ${impulseLow.toFixed(2)}\u2192${impulseHigh.toFixed(2)} (ЯС гл. 12)`;
       if (isUpImpulse) {
         // Подъём A→B: коррекция вниз встречает поддержку на уровнях ретрейса.
@@ -1061,7 +1132,10 @@ export class ZoneVoter {
       // считается подтверждённый пробой (закрытие за дальней границей).
       // Индекс бара, ОТКРЫВШЕГО гэп: с него начинается проверка собственного
       // закрытия за дальней границей (старое os+1 ошибочно исключало бар
-      // открытия — например, close=99 уже ниже lo=100.5 окна вниз).
+      // открытия). Пример из прошлой версии комментария был неверным: для окна
+      // ВНИЗ дальняя граница — hi (верх), пробой = close > hi, поэтому
+      // «close=99 уже ниже lo=100.5» пробоем вниз-окна не является (исправление
+      // текста; поведение безвредно, не из книг).
       const gapBarIdx = candles.findIndex((c) => c.time === gap.time);
       // Собственный подтверждённый пробой полосы (для связанных пробоев и
       // маршрутизации полярности используется индекс ПЕРВОГО закрытия за
