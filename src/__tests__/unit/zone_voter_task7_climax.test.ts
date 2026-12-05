@@ -56,15 +56,14 @@ const buyingClimaxHistory = (): Candle[] => {
 describe('Задача 7: климакс объёма требует предшествующего движения (ЯС гл. 15)', () => {
   beforeEach(() => ZoneVoter.clearCache());
 
-  it('климакс продаж ПОСЛЕ ралли → зона сопротивления (ЯС гл. 15)', () => {
+  it('выпуск пара (blow-off) ПОСЛЕ ралли → зона сопротивления (ЯС гл. 15)', () => {
     // ЯС гл. 15: «выпуск пара — разворот... после сильного и быстрого движения
-    // цены». Климакс ПОСЛЕ ралли (чёрная свеча, большой объём) = кульминация
-    // продаж → медвежий контекст → зона на ВЕРШИНЕ свечи (c.high), в корзине
-    // сопротивлений. Экстремум как зона и порог 2×avg(60) — проектные.
+    // цены». Чёрная свеча на большом объёме после ралли — не «кульминация
+    // продаж»: последняя определена только после длительного снижения.
     const supMap = new Map(); const resMap = new Map();
     (ZoneVoter as any).addVolumeClimaxLevels(sellingClimaxHistory(), supMap, resMap, 0.005);
     const resReasons = [...resMap.values()].flatMap((d: any) => d.reasons);
-    expect(resReasons.some((r: string) => /климакс продаж/i.test(r))).toBe(true);
+    expect(resReasons.some((r: string) => /выпуск пара/i.test(r))).toBe(true);
     // Пометка «проектная операционализация» обязательна: книги не говорят
     // «экстремум климакса = зона S/R».
     expect(resReasons.some((r: string) => /проект/i.test(r))).toBe(true);
@@ -73,15 +72,14 @@ describe('Задача 7: климакс объёма требует предш�
       .some((r: string) => /климакс/i.test(r))).toBe(false);
   });
 
-  it('кульминация покупок ПОСЛЕ длительного спада → зона поддержки (ЯС гл. 15)', () => {
-    // ЯС гл. 15/глоссарий: «кульминация продаж — резкое падение цены на фоне
-    // большого объема торгов ПОСЛЕ периода длительного снижения» (для покупок
-    // — зеркально). Белая свеча на большом объёме после спада → поддержка на
-    // основании свечи (c.low).
+  it('кульминация продаж (selling climax) ПОСЛЕ длительного спада → зона поддержки (ЯС гл. 15)', () => {
+    // ЯС глоссарий: «кульминация продаж — резкое падение цены на фоне большого
+    // объема торгов ПОСЛЕ периода длительного снижения, сменяющееся разворотом
+    // вверх». Белая свеча после такого спада → поддержка на основании (c.low).
     const supMap = new Map(); const resMap = new Map();
     (ZoneVoter as any).addVolumeClimaxLevels(buyingClimaxHistory(), supMap, resMap, 0.005);
     const supReasons = [...supMap.values()].flatMap((d: any) => d.reasons);
-    expect(supReasons.some((r: string) => /климакс покупок/i.test(r))).toBe(true);
+    expect(supReasons.some((r: string) => /кульминация продаж/i.test(r))).toBe(true);
     expect([...resMap.values()].flatMap((d: any) => d.reasons)
       .some((r: string) => /климакс/i.test(r))).toBe(false);
   });
