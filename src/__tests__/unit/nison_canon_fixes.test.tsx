@@ -209,10 +209,11 @@ describe('P1-1: Завеса из тёмных облаков / Просвет �
     expect(res.name).toContain('(ГЭП ВЫШЕ МАКСИМУМА)');
   });
 
-  it('открытие НИЖЕ close больше чем на допуск → reject (граница nison_audit_regressions сохранена)', () => {
+  it('акции: открытие выше close, но не выше high первой свечи → не книжная завеса', () => {
     const firstWhite = cc(100, 111, 99.5, 110);
     expect(PatternDetector.isDarkCloudCover(firstWhite, cc(109, 111, 101, 102), up, STOCKS).found).toBe(false);
-    expect(PatternDetector.isDarkCloudCover(firstWhite, cc(110.5, 112, 101, 102), up, STOCKS).found).toBe(true);
+    expect(PatternDetector.isDarkCloudCover(firstWhite, cc(110.5, 112, 101, 102), up, STOCKS).found).toBe(false);
+    expect(PatternDetector.isDarkCloudCover(firstWhite, cc(111.5, 112, 101, 102), up, STOCKS).found).toBe(true);
   });
 
   it('крипта: чёрная свеча с открытием по close предыдущей + глубокое проникновение → просвет срабатывает', () => {
