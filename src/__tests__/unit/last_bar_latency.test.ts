@@ -1,5 +1,6 @@
 // Завершённая формация на последней закрытой свече появляется сразу; отдельное
 // pending применяется только к моделям с обязательным книжным подтверждением.
+// Направленная стрелка разворота ждёт отдельную ценовую реакцию.
 import { describe, it, expect } from 'vitest';
 import { Candle } from '../../utils/candle';
 import { detectPatterns } from '../../utils/patterns';
@@ -25,6 +26,6 @@ describe('последняя закрытая свеча проверяется 
     expect(hammer).toBeDefined();
     expect(hammer?.status).toBe('confirmed');
     expect(hammer?.confirmationIndex).toBe(lastIdx);
-    expect(hammer?.priceConfirmed).toBe(true);
+    expect(hammer?.priceConfirmed).toBe(false);
   });
 });

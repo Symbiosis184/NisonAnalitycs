@@ -12,17 +12,17 @@ const sideBySide = [
     return c(open, open + 2.4, open - 0.3, open + 2);
   }),
   c(100, 105, 99.5, 104.5),
-  c(106, 112, 105.5, 111.5),
-  c(106, 112.2, 105.6, 111.7),
+  c(104.5, 110, 104, 109.5),
+  c(109.5, 115, 109, 114.5),
 ];
 
 describe('Рыночный контекст передаётся в общий сканер без глобального состояния', () => {
-  it('суффикс :STOCK и явный market=stocks включают одну и ту же модель', () => {
+  it('рыночный контекст доходит до сканера, а crypto получает непрерывный аналог', () => {
     expect(parseMarket('AAPL:STOCK').market).toBe('stock');
     const stocks = scanPatternCandidates(sideBySide, { context: { market: 'stocks' } });
     const crypto = scanPatternCandidates(sideBySide, { context: { market: 'crypto' } });
-    expect(stocks.some(p => p.name.startsWith('ГЭП СМЕЖНЫХ'))).toBe(true);
-    expect(crypto.some(p => p.name.startsWith('ГЭП СМЕЖНЫХ'))).toBe(false);
+    expect(stocks.some(p => p.name.startsWith('ГЭП СМЕЖНЫХ'))).toBe(false);
+    expect(crypto.some(p => p.name.startsWith('ГЭП СМЕЖНЫХ'))).toBe(true);
   });
 });
 
