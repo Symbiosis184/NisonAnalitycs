@@ -400,7 +400,7 @@ describe('Отбитое наступление — оба книжных вар
       c(97.6, 103, 97, 102.5),
       c(102.6, 108, 102, 107.5),
     ];
-    expect(PatternDetector.isAdvanceBlock(strongBodies)).toBe(false);
+    expect(PatternDetector.isAdvanceBlock(strongBodies).found).toBe(false);
   });
 
   it('не срабатывает без предшествующего роста', () => {
