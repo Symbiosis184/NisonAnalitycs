@@ -163,4 +163,20 @@ describe('Kagi', () => {
     expect(out.find(s => s.endPrice === 106)?.style).toBe('yang');
     expect(out[out.length - 1]).toMatchObject({ endPrice: 101, style: 'yin' });
   });
+
+  it('разбивает вертикальную линию на уровне плеча и талии, не меняя стиль задним числом', () => {
+    const out = kagi(points([100, 105, 102, 104, 106, 103, 101]), {
+      type: 'fixed', value: 2,
+    });
+    expect(out.map(s => [s.startPrice, s.endPrice, s.direction, s.style])).toEqual([
+      [100, 105, 'up', 'yin'],
+      [105, 102, 'down', 'yin'],
+      [102, 104, 'up', 'yin'],
+      [104, 105, 'up', 'yin'],
+      [105, 106, 'up', 'yang'],
+      [106, 103, 'down', 'yang'],
+      [103, 102, 'down', 'yang'],
+      [102, 101, 'down', 'yin'],
+    ]);
+  });
 });
