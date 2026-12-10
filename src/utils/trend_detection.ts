@@ -1,6 +1,7 @@
 import { Candle } from './candle';
 import { sma, rsi } from './indicators';
 import { detectPatterns } from './patterns';
+import type { PatternMarket } from './pattern_engine';
 
 export type TrendContext = 'ВОСХОДЯЩИЙ' | 'НИСХОДЯЩИЙ' | 'БОКОВИК';
 
@@ -137,7 +138,7 @@ export function getTrendMacro(candles: Candle[], price: number): TrendContext {
   return 'БОКОВИК';
 }
 
-export function detectTrendStart(candles: Candle[], price: number): {
+export function detectTrendStart(candles: Candle[], price: number, market: PatternMarket = 'crypto'): {
   detected: boolean;
   trend: 'ВОСХОДЯЩИЙ' | 'НИСХОДЯЩИЙ' | null;
   reasons: string[];
@@ -153,7 +154,7 @@ export function detectTrendStart(candles: Candle[], price: number): {
 
   // 1) Свечной разворотный сигнал (Нисон гл. 4–6): подтверждаем свежей
   // ЗАКРЫТЫЕ разворотные формации последних 5 баров (а не подменяем их MA).
-  const recentPatterns = detectPatterns(candles);
+  const recentPatterns = detectPatterns(candles, 'D', { market });
   const freshIdx = candles.length - 5;
   const freshBullish = recentPatterns.some(p => p.confirmed && p.type === 'бычий' && p.candleIndex >= freshIdx);
   const freshBearish = recentPatterns.some(p => p.confirmed && p.type === 'медвежий' && p.candleIndex >= freshIdx);
@@ -212,18 +213,21 @@ export function detectTrendStart(candles: Candle[], price: number): {
     }
   }
   
-  // 4) Окна (гэпы)
-  for (let i = candles.length - 15; i < candles.length - 1; i++) {
-    const prev = candles[i];
-    const curr = candles[i + 1];
-    
-    if (curr.low > prev.high && price > (prev.high + curr.low) / 2) {
-      bull.push('окно вверх открыто и не закрыто (гл. 7)');
-      break;
-    }
-    if (curr.high < prev.low && price < (prev.low + curr.high) / 2) {
-      bear.push('окно вниз открыто и не закрыто (гл. 7)');
-      break;
+  // 4) Окна — только на сессионном рынке акций. Случайный разрыв непрерывных
+  // крипто-котировок не является книжным окном и не даёт голоса за тренд.
+  if (market === 'stocks') {
+    for (let i = candles.length - 15; i < candles.length - 1; i++) {
+      const prev = candles[i];
+      const curr = candles[i + 1];
+
+      if (curr.low > prev.high && price > (prev.high + curr.low) / 2) {
+        bull.push('окно вверх открыто и не закрыто (гл. 7)');
+        break;
+      }
+      if (curr.high < prev.low && price < (prev.low + curr.high) / 2) {
+        bear.push('окно вниз открыто и не закрыто (гл. 7)');
+        break;
+      }
     }
   }
   
