@@ -1,8 +1,8 @@
 import { Candle } from './candle';
 import { PatternDetector, type PatternContext } from './pattern_engine';
 import { ZoneVoter, timeframeKey } from './zone_voter';
-import { isDojiPatternName, requiresPriceConfirmation } from './pattern_ids';
-import { resolveSignalLifecycle } from './signal_lifecycle';
+import { isDojiPatternName, isReversalPatternName, requiresPriceConfirmation } from './pattern_ids';
+import { resolveSignalLifecycle, type FormationBoundsLite } from './signal_lifecycle';
 import { scanPatternCandidates } from './pattern_scanner';
 
 export type PatternStatus = 'pending' | 'confirmed' | 'cancelled';
@@ -13,7 +13,10 @@ export interface PatternResult {
   candleIndex: number;
   confidence: number;
   confirmed: boolean;
-  /** Книжное подтверждение модели и наличие направления для стрелки. */
+  /**
+   * Отдельный фильтр стрелки: для завершённой разворотной модели ждём реакцию
+   * следующих закрытых свечей. Не меняет книжный статус confirmed формации.
+   */
   priceConfirmed: boolean;
   /** Направление стрелки; у дожи определяется контекстом, не меняя их тип. */
   priceDirection?: 'bullish' | 'bearish';
@@ -49,6 +52,31 @@ function tfDurationMs(tf: string): number | undefined {
 
 function barCloseTime(bar: Candle, tfMs: number | undefined): number {
   return tfMs ? bar.time + tfMs : bar.time;
+}
+
+/**
+ * Проектный фильтр отображения, а не дополнительное книжное правило модели.
+ * Реакция должна наступить на закрытии одного из трёх следующих баров; пробой
+ * противоположной границы до этого отменяет только стрелку, не саму формацию.
+ */
+function hasPriceReaction(
+  candles: Candle[],
+  index: number,
+  direction: 'long' | 'short',
+  bounds: FormationBoundsLite,
+): boolean {
+  const last = Math.min(candles.length - 1, index + 3);
+  for (let i = index + 1; i <= last; i++) {
+    const candle = candles[i];
+    if (direction === 'long') {
+      if (candle.low <= bounds.patternLow) return false;
+      if (candle.close > bounds.patternHigh) return true;
+    } else {
+      if (candle.high >= bounds.patternHigh) return false;
+      if (candle.close < bounds.patternLow) return true;
+    }
+  }
+  return false;
 }
 
 export const PATTERN_DISPLAY_WINDOW = 80;
@@ -122,15 +150,23 @@ export function detectPatterns(
         : null
       : candidate.direction === 'short' ? 'short' : 'long';
 
-    // Завершённая модель подтверждена собственным последним баром, а модель из
-    // CONFIRMATION_REQUIRED_IDS — только своим книжным правилом выше. Отдельного
-    // последующего «фильтра стрелки» нет. Дожи после роста является медвежьим
-    // предупреждением уже на собственном баре; дожи в основании остаётся
-    // нейтральным наблюдением без автоматической бычьей стрелки.
-    const priceConfirmed = confirmed && signalDirection !== null;
-    const priceDirection = priceConfirmed
-      ? signalDirection === 'long' ? 'bullish' : 'bearish'
-      : undefined;
+    let priceConfirmed = false;
+    let priceDirection: 'bullish' | 'bearish' | undefined;
+    if (confirmed && signalDirection !== null) {
+      // Книжное завершение модели и стрелка на графике — разные решения. Для
+      // разворота, завершённого собственным последним баром, ждём ценовую
+      // реакцию; обязательное книжное подтверждение выше вторично не дублируем.
+      const needsPriceReaction = type === 'нейтральный' || (
+        isReversalPatternName(candidate.name)
+        && !requiresPriceConfirmation(candidate.name)
+      );
+      priceConfirmed = needsPriceReaction
+        ? hasPriceReaction(candles, i, signalDirection, candidate)
+        : true;
+      if (priceConfirmed) {
+        priceDirection = signalDirection === 'long' ? 'bullish' : 'bearish';
+      }
+    }
 
     const confirmBar = confirmationIndex === null ? null : candles[confirmationIndex];
     const confirmedTime = confirmBar ? barCloseTime(confirmBar, tfMs) : null;
