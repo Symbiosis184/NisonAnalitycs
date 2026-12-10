@@ -145,17 +145,52 @@ export class PatternDetector {
 
   /**
    * Разворотная модель требует уже существующего движения, которое она может
-   * развернуть. Близость к экстремуму сама по себе трендом не является.
-   * Сначала используется структура свингов; если её недостаточно — направление
-   * и наклон доступной SMA. Это воспроизводимая эвристика контекста, а не
-   * числовой порог, заданный книгами.
+   * развернуть. Направление последнего ценового участка проверяется без
+   * требования двух свингов или MA; при неясном направлении они служат
+   * дополнительным контекстом. Это формализация качественного правила, а не
+   * числовой порог из книги.
    */
+  private static recentDirection(prev: Candle[]): 'up' | 'down' | 'flat' {
+    if (prev.length < 2) return 'flat';
+    const closes = prev.map(c => c.close);
+    const last = closes[closes.length - 1];
+
+    // Последний участок начинается у ближайшего локального поворота close.
+    for (let i = closes.length - 2; i >= 1; i--) {
+      const before = closes[i - 1];
+      const pivot = closes[i];
+      const after = closes[i + 1];
+      const localHigh = pivot > before && pivot >= after || pivot >= before && pivot > after;
+      const localLow = pivot < before && pivot <= after || pivot <= before && pivot < after;
+      if (localHigh || localLow) {
+        // Однобаровый зигзаг/отскок ещё не является самостоятельным участком
+        // тренда. Возвращаем flat, чтобы решение приняли структура и SMA.
+        if (closes.length - 1 - i < 2) return 'flat';
+        if (last < pivot) return 'down';
+        if (last > pivot) return 'up';
+        return 'flat';
+      }
+    }
+
+    const netMove = last - closes[0];
+    return netMove < 0 ? 'down' : netMove > 0 ? 'up' : 'flat';
+  }
+
   private static precededByDecline(prev: Candle[]): boolean {
-    if (prev.length < 4) return false;
+    if (prev.length < 4 || isFlatMarket(prev)) return false;
     const swing = getSwingTrend(prev);
     if (swing === 'НИСХОДЯЩИЙ') return true;
     if (swing === 'ВОСХОДЯЩИЙ') return false;
     return this.maDirection(prev) === 'down';
+  }
+
+  private static precededByReversalDecline(prev: Candle[]): boolean {
+    if (this.precededByDecline(prev)) return true;
+    if (prev.length < 6 || isFlatMarket(prev) || this.recentDirection(prev) !== 'down') return false;
+    // Для разворота достаточно краткого направленного отката даже внутри
+    // противоположного major trend. Continuation-модели этот путь не используют.
+    const swing = getSwingTrend(prev);
+    return swing === 'ВОСХОДЯЩИЙ' || (swing === 'БОКОВИК' && this.maDirection(prev) === 'up');
   }
 
   /**
@@ -193,11 +228,18 @@ export class PatternDetector {
   }
 
   private static precededByRally(prev: Candle[]): boolean {
-    if (prev.length < 4) return false;
+    if (prev.length < 4 || isFlatMarket(prev)) return false;
     const swing = getSwingTrend(prev);
     if (swing === 'ВОСХОДЯЩИЙ') return true;
     if (swing === 'НИСХОДЯЩИЙ') return false;
     return this.maDirection(prev) === 'up';
+  }
+
+  private static precededByReversalRally(prev: Candle[]): boolean {
+    if (this.precededByRally(prev)) return true;
+    if (prev.length < 6 || isFlatMarket(prev) || this.recentDirection(prev) !== 'up') return false;
+    const swing = getSwingTrend(prev);
+    return swing === 'НИСХОДЯЩИЙ' || (swing === 'БОКОВИК' && this.maDirection(prev) === 'down');
   }
 
   /**
@@ -210,6 +252,18 @@ export class PatternDetector {
    */
   static getDojiContextDirection(prev: Candle[]): 'short' | null {
     return this.precededByRally(prev) ? 'short' : null;
+  }
+
+  /**
+   * ЯС гл. 8: дожи значимы, когда возникают сравнительно редко. Частые дожи,
+   * типичные для очень младших ТФ, остаются наблюдениями без стрелки. Порог 10%
+   * на окне 20 баров — проектная формализация качественного правила, а не число
+   * Нисона; жёсткого запрета ТФ <30m нет, поскольку книга допускает исключения.
+   */
+  static isDojiContextSignificant(candles: Candle[], index: number): boolean {
+    const window = candles.slice(Math.max(0, index - 19), index + 1);
+    const dojiCount = window.filter(c => c.isDoji).length;
+    return dojiCount <= Math.max(1, Math.ceil(window.length * 0.1));
   }
 
   private static maDirection(candles: Candle[]): 'up' | 'down' | 'flat' {
@@ -285,7 +339,7 @@ export class PatternDetector {
     if (candle.upperWick > candle.totalRange * 0.2) return { found: false, name: '' };
     if (candle.close < (candle.high + candle.low) / 2) return { found: false, name: '' };
     if (!this.atLocalLow(candle, prevCandles)) return { found: false, name: '' };
-    if (!this.precededByDecline(prevCandles)) return { found: false, name: '' };
+    if (!this.precededByReversalDecline(prevCandles)) return { found: false, name: '' };
 
     // Близость поддержки усиливает контекст, но не отменяет геометрию модели.
     const volumeOk = VolumeAnalyzer.isHighVolume(candle, prevCandles, 1.3);
@@ -312,7 +366,7 @@ export class PatternDetector {
     if (candle.lowerWick >= candle.body * 2) return { found: false, name: '' }; // иначе это обычный молот
     if (candle.close < (candle.high + candle.low) / 2) return { found: false, name: '' };
     if (!this.atLocalLow(candle, prevCandles)) return { found: false, name: '' };
-    if (!this.precededByDecline(prevCandles)) return { found: false, name: '' };
+    if (!this.precededByReversalDecline(prevCandles)) return { found: false, name: '' };
 
     // Близость поддержки усиливает контекст, но не отменяет геометрию модели.
     return { found: true, name: 'МОЛОТ (НЕСОВЕРШЕННЫЙ)' };
@@ -329,7 +383,7 @@ export class PatternDetector {
     if (candle.lowerWick > candle.totalRange * 0.2) return { found: false, name: '' };
     if (candle.close > (candle.high + candle.low) / 2) return { found: false, name: '' };
     if (!this.atLocalLow(candle, prevCandles)) return { found: false, name: '' };
-    if (!this.precededByDecline(prevCandles)) return { found: false, name: '' };
+    if (!this.precededByReversalDecline(prevCandles)) return { found: false, name: '' };
 
     // Близость поддержки усиливает контекст, но не отменяет геометрию модели.
     let name = 'ПЕРЕВЁРНУТЫЙ МОЛОТ';
@@ -348,7 +402,7 @@ export class PatternDetector {
     if (candle.upperWick > candle.totalRange * 0.2) return { found: false, name: '' };
     if (candle.close < (candle.high + candle.low) / 2) return { found: false, name: '' };
     if (!this.atLocalHighBodyUp(candle, prevCandles)) return { found: false, name: '' };
-    if (!this.precededByRally(prevCandles)) return { found: false, name: '' };
+    if (!this.precededByReversalRally(prevCandles)) return { found: false, name: '' };
 
     let name = 'ПОВЕШЕННЫЙ';
     if (ZoneVoter.isNearResistance(candle.close, prevCandles, 0.015, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))) name += ' (У СОПРОТИВЛЕНИЯ)';
@@ -363,7 +417,7 @@ export class PatternDetector {
     if (candle.lowerWick > candle.totalRange * 0.2) return { found: false, name: '' };
     if (candle.close > (candle.high + candle.low) / 2) return { found: false, name: '' };
     if (!this.atLocalHigh(candle, prevCandles)) return { found: false, name: '' };
-    if (!this.precededByRally(prevCandles)) return { found: false, name: '' };
+    if (!this.precededByReversalRally(prevCandles)) return { found: false, name: '' };
 
     let name = 'ПАДАЮЩАЯ ЗВЕЗДА';
     if (ZoneVoter.isNearResistance(candle.close, prevCandles, 0.015, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))) name += ' (У СОПРОТИВЛЕНИЯ)';
@@ -413,7 +467,7 @@ export class PatternDetector {
   static isBullishEngulfing(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
     if (!(c1.isBearish || c1.isDoji)) return { found: false, name: '' };
     if (!c2.isBullish || !c2.isEngulfing(c1)) return { found: false, name: '' };
-    if (!this.precededByDecline(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalDecline(prev)) return { found: false, name: '' };
 
     let name = 'БЫЧЬЕ ПОГЛОЩЕНИЕ';
     if (this.isSmallRelative(c1, prev.slice(-20)) && this.isLongRelative(c2, prev.slice(-20))) name += ' (СИЛЬНОЕ)';
@@ -425,7 +479,7 @@ export class PatternDetector {
   static isBearishEngulfing(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
     if (!(c1.isBullish || c1.isDoji)) return { found: false, name: '' };
     if (!c2.isBearish || !c2.isEngulfing(c1)) return { found: false, name: '' };
-    if (!this.precededByRally(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalRally(prev)) return { found: false, name: '' };
 
     let name = 'МЕДВЕЖЬЕ ПОГЛОЩЕНИЕ';
     if (this.isSmallRelative(c1, prev.slice(-20)) && this.isLongRelative(c2, prev.slice(-20))) name += ' (СИЛЬНОЕ)';
@@ -441,7 +495,7 @@ export class PatternDetector {
     const winDCC = this.relWindow([...prev, c1, c2], prev.length);
     if (!(c1.isBullish && (this.isLongRelative(c1, winDCC) || c1.isLongCandle))) return { found: false, name: '' };
     if (!(c2.isBearish && (this.isLongRelative(c2, [...winDCC.slice(1), c1]) || c2.isLongCandle))) return { found: false, name: '' };
-    if (!this.precededByRally(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalRally(prev)) return { found: false, name: '' };
     if (c2.close >= c1.bodyMid || c2.close <= c1.open) return { found: false, name: '' };
 
     // P1-1 (вариант A): канон ЯС гл. 3 для акций допускает открытие выше ЦЕНЫ
@@ -466,7 +520,7 @@ export class PatternDetector {
     const winPP = this.relWindow([...prev, c1, c2], prev.length);
     if (!(c1.isBearish && (this.isLongRelative(c1, winPP) || c1.isLongCandle))) return { found: false, name: '' };
     if (!(c2.isBullish && (this.isLongRelative(c2, [...winPP.slice(1), c1]) || c2.isLongCandle))) return { found: false, name: '' };
-    if (!this.precededByDecline(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalDecline(prev)) return { found: false, name: '' };
     if (c2.close <= c1.bodyMid || c2.close >= c1.open) return { found: false, name: '' };
 
     // P1-1 (вариант A): зеркально завесе — reject только если открытие выше
@@ -491,10 +545,10 @@ export class PatternDetector {
     const eng = c2.bodyTop >= c1.bodyTop && c2.bodyBottom <= c1.bodyBottom && c2.body > c1.body;
     if (!eng) return { found: false, name: '' };
 
-    if (c1.isBullish && c2.isBearish && this.precededByDecline(prev)) {
+    if (c1.isBullish && c2.isBearish && this.precededByReversalDecline(prev)) {
       return { found: true, name: 'ПОСЛЕДНЕЕ ПОГЛОЩЕНИЕ (ОСНОВАНИЕ)' };
     }
-    if (c1.isBearish && c2.isBullish && this.precededByRally(prev)) {
+    if (c1.isBearish && c2.isBullish && this.precededByReversalRally(prev)) {
       return { found: true, name: 'ПОСЛЕДНЕЕ ПОГЛОЩЕНИЕ (ВЕРШИНА)' };
     }
     return { found: false, name: '' };
@@ -616,9 +670,7 @@ export class PatternDetector {
   /**
    * P2-1f (гл. 7 ЯС): «отбитое наступление» — ослабление быков.
    * Канон: три последовательно повышающиеся закрытия белых свечей при
-   * ПОСЛЕДОВАТЕЛЬНО СОКРАЩАЮЩИХСЯ телах (каждая следующая свеча короче
-   * предыдущей). Тень как альтернативный признак удалена: она описывает
-   * другую модель («падающая звезда» / «звёздный» вариант), а не канон.
+   * сокращающихся телах ЛИБО длинных верхних тенях у двух последних свечей.
    */
   static isAdvanceBlock(candles: Candle[]): PatternDetection {
     if (candles.length < 3) return { found: false, name: '' };
@@ -630,16 +682,12 @@ export class PatternDetector {
     if (!(c2.close > c1.close && c3.close > c2.close)) return { found: false, name: '' };
     if (!this.precededByRally(candles.slice(0, -3))) return { found: false, name: '' };
 
-    // Единственный канонический признак: убывающие тела трёх свечей.
-    if (!(c3.body < c2.body && c2.body < c1.body)) return { found: false, name: '' };
-
-    // P2-7 (гл. 7 ЯС): усиление признака — убывание тел должно быть ЗАМЕТНЫМ,
-    // а не шумовым микросокращением. Требуем заметного суммарного сжатия:
-    // третье тело обязано быть существенно меньше первого (не менее 40%
-    // сокращения тела за формацию). Порог отношения 0.6 согласован с тестами
-    // и не завязан на медиану предыстории (мелкие фоновные свечи не должны
-    // блокировать сигнал, построенный на длинных телах самой формации).
-    if (c1.body <= 0 || c3.body > c1.body * 0.6) return { found: false, name: '' };
+    // ЯС гл. 7: ослабление выражается ЛИБО последовательным уменьшением белых
+    // тел, ЛИБО длинными верхними тенями у двух последних свечей. Числовая доля
+    // тени — проектная формализация слова «длинные», а не порог из книги.
+    const shrinkingBodies = c3.body < c2.body && c2.body < c1.body;
+    const longUpperShadows = [c2, c3].every(c => c.upperWick >= c.totalRange * 0.3);
+    if (!shrinkingBodies && !longUpperShadows) return { found: false, name: '' };
 
     return { found: true, name: 'ОТБИТОЕ НАСТУПЛЕНИЕ', formationSize: 3 };
   }
@@ -707,8 +755,8 @@ export class PatternDetector {
     if (!this.isSmallRelative(c2, [...prev.slice(-19), c1])) return { found: false, name: '' };
     if (!(c2.bodyTop <= c1.bodyTop && c2.bodyBottom >= c1.bodyBottom)) return { found: false, name: '' };
 
-    if (c1.isBearish && this.precededByDecline(prev)) return { found: true, name: 'БЫЧИЙ ХАРАМИ' };
-    if (c1.isBullish && this.precededByRally(prev)) return { found: true, name: 'МЕДВЕЖИЙ ХАРАМИ' };
+    if (c1.isBearish && this.precededByReversalDecline(prev)) return { found: true, name: 'БЫЧИЙ ХАРАМИ' };
+    if (c1.isBullish && this.precededByReversalRally(prev)) return { found: true, name: 'МЕДВЕЖИЙ ХАРАМИ' };
     return { found: false, name: '' };
   }
 
@@ -717,8 +765,8 @@ export class PatternDetector {
     if (!c2.isDoji) return { found: false, name: '' };
     if (!(c2.bodyTop <= c1.bodyTop && c2.bodyBottom >= c1.bodyBottom)) return { found: false, name: '' };
 
-    if (c1.isBearish && this.precededByDecline(prev)) return { found: true, name: 'БЫЧИЙ ХАРАМИ-КРЕСТ' };
-    if (c1.isBullish && this.precededByRally(prev)) return { found: true, name: 'МЕДВЕЖИЙ ХАРАМИ-КРЕСТ' };
+    if (c1.isBearish && this.precededByReversalDecline(prev)) return { found: true, name: 'БЫЧИЙ ХАРАМИ-КРЕСТ' };
+    if (c1.isBullish && this.precededByReversalRally(prev)) return { found: true, name: 'МЕДВЕЖИЙ ХАРАМИ-КРЕСТ' };
     return { found: false, name: '' };
   }
 
@@ -726,7 +774,7 @@ export class PatternDetector {
     // Пинцет определяется повторным экстремумом; цвета и типы тел могут различаться.
     const tolB = Math.max(c1.low * 0.001, ((c1.totalRange + c2.totalRange) / 2) * 0.15);
     if (Math.abs(c1.low - c2.low) > tolB) return { found: false, name: '' };
-    if (!this.precededByDecline(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalDecline(prev)) return { found: false, name: '' };
     const name = ZoneVoter.isNearSupport(c2.low, prev, 0.01, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))
       ? 'ПИНЦЕТ (НИЗ) (У ПОДДЕРЖКИ)' : 'ПИНЦЕТ (НИЗ)';
     return { found: true, name };
@@ -735,7 +783,7 @@ export class PatternDetector {
   static isTweezerTop(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
     const tolT = Math.max(c1.high * 0.001, ((c1.totalRange + c2.totalRange) / 2) * 0.15);
     if (Math.abs(c1.high - c2.high) > tolT) return { found: false, name: '' };
-    if (!this.precededByRally(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalRally(prev)) return { found: false, name: '' };
     const name = ZoneVoter.isNearResistance(c2.high, prev, 0.01, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))
       ? 'ПИНЦЕТ (ВЕРХ) (У СОПРОТИВЛЕНИЯ)' : 'ПИНЦЕТ (ВЕРХ)';
     return { found: true, name };
@@ -753,7 +801,7 @@ export class PatternDetector {
     // (проектная эвристика; порог isLongRelative помечен в её комментарии).
     if (!(c2.isBullish && (this.isLongRelative(c2, this.relWindow([...prev, c1, c2], prev.length + 1)) || c2.isLongCandle))) return { found: false, name: '' };
     if (c2.lowerWick > c2.totalRange * 0.05) return { found: false, name: '' };
-    if (!this.precededByDecline(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalDecline(prev)) return { found: false, name: '' };
 
     let name = 'ЛИНИЯ ПОЯСА (БЫЧЬЯ)';
     if (ZoneVoter.isNearSupport(c2.close, prev, 0.015, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))) name += ' (У ПОДДЕРЖКИ)';
@@ -766,7 +814,7 @@ export class PatternDetector {
     // isBullishBelt и isLongRelative).
     if (!(c2.isBearish && (this.isLongRelative(c2, this.relWindow([...prev, c1, c2], prev.length + 1)) || c2.isLongCandle))) return { found: false, name: '' };
     if (c2.upperWick > c2.totalRange * 0.05) return { found: false, name: '' };
-    if (!this.precededByRally(prev)) return { found: false, name: '' };
+    if (!this.precededByReversalRally(prev)) return { found: false, name: '' };
 
     let name = 'ЛИНИЯ ПОЯСА (МЕДВЕЖЬЯ)';
     if (ZoneVoter.isNearResistance(c2.close, prev, 0.015, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))) name += ' (У СОПРОТИВЛЕНИЯ)';
@@ -786,10 +834,10 @@ export class PatternDetector {
     const need = c1.totalRange * 0.5;
     const gap = c2.open - c1.close;
 
-    if (c1.isBearish && c2.isBullish && gap <= -need && this.precededByDecline(prev)) {
+    if (c1.isBearish && c2.isBullish && gap <= -need && this.precededByReversalDecline(prev)) {
       return { found: true, name: 'КОНТРАТАКА (БЫЧЬЯ)' };
     }
-    if (c1.isBullish && c2.isBearish && gap >= need && this.precededByRally(prev)) {
+    if (c1.isBullish && c2.isBearish && gap >= need && this.precededByReversalRally(prev)) {
       return { found: true, name: 'КОНТРАТАКА (МЕДВЕЖЬЯ)' };
     }
     return { found: false, name: '' };

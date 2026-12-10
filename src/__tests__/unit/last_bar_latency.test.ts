@@ -1,15 +1,14 @@
-// Аудит задержки анализа (канон Нисона, гл. 3-4): свежая формация на ПОСЛЕДНЕЙ
-// закрытой свече должна попадать в выдачу сразу (как pending), а не через бар.
+// Завершённая формация на последней закрытой свече появляется сразу; отдельное
+// pending применяется только к моделям с обязательным книжным подтверждением.
 import { describe, it, expect } from 'vitest';
 import { Candle } from '../../utils/candle';
 import { detectPatterns } from '../../utils/patterns';
-import { requiresNextCandleConfirmation } from '../../utils/pattern_ids';
 
 const mk = (t: number, o: number, h: number, l: number, c: number, v = 100): Candle =>
   new Candle({ time: t, open: o, high: h, low: l, close: c, volume: v });
 
 describe('последняя закрытая свеча проверяется без задержки', () => {
-  it('свежий паттерн на последнем баре возвращается как pending', () => {
+  it('завершённый молот на последнем баре возвращается сразу как confirmed', () => {
     const candles: Candle[] = [];
     // нисходящий дрейф к зоне ~95 с отскоками (формируем зону поддержки)
     for (let i = 0; i < 60; i++) {
@@ -22,14 +21,10 @@ describe('последняя закрытая свеча проверяется 
     candles.push(mk(9999, 96.4, 96.7, 93.5, 96.6, 220));
     const pats = detectPatterns(candles, 'D');
     const lastIdx = candles.length - 1;
-    // Строго по книгам Нисона (гл. 3–6) проверяем только модели из класса
-    // «ждущих следующую закрытую свечу» (CONFIRMATION_REQUIRED_IDS): они обязаны
-    // появляться на последнем баре сразу (без задержки в бар) со статусом pending.
-    // Завершённые формации (поглощения, звёзды, солдаты/вороны) подтверждаются
-    // внутри себя и имеют status='confirmed' — это тоже соответствие канону.
-    const onLastBar = pats.filter(p =>
-      p.candleIndex === lastIdx && requiresNextCandleConfirmation(p.name));
-    expect(onLastBar.length).toBeGreaterThan(0);
-    expect(onLastBar.every(p => p.status === 'pending')).toBe(true);
+    const hammer = pats.find(p => p.candleIndex === lastIdx && p.name.startsWith('МОЛОТ'));
+    expect(hammer).toBeDefined();
+    expect(hammer?.status).toBe('confirmed');
+    expect(hammer?.confirmationIndex).toBe(lastIdx);
+    expect(hammer?.priceConfirmed).toBe(true);
   });
 });

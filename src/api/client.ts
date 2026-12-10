@@ -2,8 +2,8 @@ import { fetchKlines, fetch24hTicker, fetchInstrumentInfo, fetchMarketOverviewBa
 import { Candle } from '../utils/candle';
 import { ema, rsi, macd } from '../utils/indicators';
 import { detectPatterns, patternStory } from '../utils/patterns';
-import { detectGaps } from '../utils/gaps';
-import { requiresNextCandleConfirmation } from '../utils/pattern_ids';
+import { detectGaps, MAX_DISPLAY_GAPS } from '../utils/gaps';
+import { requiresPriceConfirmation } from '../utils/pattern_ids';
 import { signalGenerator, SignalGenerator } from '../utils/signal_generator';
 import { ZoneVoter, timeframeKey } from '../utils/zone_voter';
 import { detectTrendStart, getTrendContext, getTrendMacro, getTrendCascade, type TrendContext, type TrendCascadeResult } from '../utils/trend_detection';
@@ -499,9 +499,9 @@ export class ApiClient {
         entry_estimated: s.meta.entryEstimated,
         confirmed: s.confirmed,
         lifecycle_status: s.status,
-        // Класс подтверждения по Нисону (гл. 3–6): 'model' — подтверждение внутри
-        // самой формации; 'next_candle' — вход только после закрытия следующей свечи.
-        confirmation_class: requiresNextCandleConfirmation(s.pattern) ? 'next_candle' as const : 'model' as const,
+        // Legacy-ключ 'next_candle' сохранён для DTO, но обозначает любое отдельное
+        // книжное ценовое подтверждение, не обязательно ровно одну следующую свечу.
+        confirmation_class: requiresPriceConfirmation(s.pattern) ? 'next_candle' as const : 'model' as const,
         story: s.story,
         ...(htf ? { htf } : {}),
         ...(plan ? { position_plan: plan } : {}),
@@ -604,12 +604,12 @@ export class ApiClient {
       resistance: zones.resistance,
       regime,
       regime_description: regimeDescription,
-      // Гэпы Нисона (гл. 7): считаем по закрытым барам; на крипте [] внутри
-      // detectGaps (24/7 рынок). Порог 1% — микрогэпы отсекаются.
+      // Гэпы Нисона (гл. 7): анализ использует все книжные окна; компактный
+      // лимит применяется только к списку для графика. На крипте [] (24/7 рынок).
       gaps: detectGaps(
         closedCandles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })),
         parseMarket(symbol).market,
-      ),
+      ).slice(-MAX_DISPLAY_GAPS),
       wyckoff: {
         phase: marketPhase.phase,
         confidence: marketPhase.confidence,

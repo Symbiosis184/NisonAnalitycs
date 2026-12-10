@@ -1,21 +1,8 @@
-// Жизненный цикл торгового сценария поверх книжных свечных формаций.
+// Модельно-специфичные ценовые подтверждения из книг С. Нисона.
 //
-// Отдельное подтверждение применяется только к моделям из pattern_ids.ts; оно
-// не приписывается каждой формации как универсальное правило Нисона. Проверка
-// идёт исключительно по закрытым барам после завершения модели.
-//
-// Состояния:
-//   • confirmed — последующая закрытая свеча закрылась за соответствующей
-//     границей формации; движения внутри её диапазона недостаточно;
-//   • invalidated — до подтверждения достигнута противоположная граница;
-//   • pending — решающего события ещё нет;
-//   • expired — исчерпано проектное окно ожидания timeoutBars.
-//
-// Конкретные условия переходов и лимит ожидания — правила торгового движка
-// проекта. Чистая функция: state(i) = reduce(step, pending, candles[i+1..]). Это даёт
-// инвариант согласованности: подтверждение, вычисленное позже по факту закрытия
-// свечи, всегда совпадает с мгновенной оценкой на тот же набор закрытых данных
-// (см. тесты property-based сверки).
+// Универсального правила «закрытие за high/low всей формации за три бара» в
+// книгах нет. Большинство моделей завершены собственным последним баром; этот
+// модуль вызывается только для CONFIRMATION_REQUIRED_IDS из pattern_ids.ts.
 
 import { Candle } from './candle';
 import { getPatternId } from './pattern_ids';
@@ -27,94 +14,97 @@ export interface FormationBoundsLite {
   patternHigh: number;
 }
 
-/** Шаг редукции: одна закрытая свеча после паттерна. */
-export function stepSignal(
-  status: SignalStatus,
-  direction: 'long' | 'short',
-  _signalClose: number,
-  bounds: FormationBoundsLite,
-  candle: Candle,
-): SignalStatus {
-  if (status !== 'pending') return status; // терминальные состояния необратимы
-
-  if (direction === 'long') {
-    // Отмена сильнее подтверждения: если свеча пробила стоп — сигнал мёртв.
-    // При неизвестном порядке внутрибарных событий выбираем консервативный исход.
-    if (candle.low <= bounds.patternLow) return 'invalidated';
-    // Бычье закрытие выше close модели, но внутри её диапазона — ещё не
-    // подтверждение. Такой мягкий критерий порождал серии шумовых входов.
-    return candle.close > bounds.patternHigh ? 'confirmed' : 'pending';
-  } else {
-    if (candle.high >= bounds.patternHigh) return 'invalidated';
-    return candle.close < bounds.patternLow ? 'confirmed' : 'pending';
-  }
-}
-
-/**
- * Итоговый статус сигнала по всем свечам, ЗАКРЫВШИМСЯ после паттерна.
- * @param candles полный массив свечей
- * @param idx индекс сигнальной свечи (паттерн завершается на ней)
- * @param closedCount сколько последних свечей уже закрыты (по API Bybit:
- *        для live-графика последняя свеча формируется → closedCount = len - 1;
- *        для исторического бэктеста все свечи закрыты → closedCount = len)
- * @param timeoutBars окно ожидания подтверждения (в свечах), дальше — expired
- */
 export interface SignalLifecycle {
   status: SignalStatus;
-  /** Закрытый бар, на котором впервые появилось подтверждение. */
+  /** Закрытый бар, на котором впервые появилось книжное подтверждение. */
   confirmationIndex: number | null;
-  /** Закрытый бар, отменивший сценарий. */
+  /** Закрытый бар, на котором не выполнено обязательное подтверждение. */
   invalidationIndex: number | null;
-  /** Бар истечения проектного окна ожидания. */
+  /** Оставлено для совместимости DTO; книжные правила не задают тайм-аут. */
   expirationIndex: number | null;
 }
 
+function state(
+  status: SignalStatus,
+  index: number | null,
+): SignalLifecycle {
+  return {
+    status,
+    confirmationIndex: status === 'confirmed' ? index : null,
+    invalidationIndex: status === 'invalidated' ? index : null,
+    expirationIndex: null,
+  };
+}
+
 /**
- * Полный жизненный цикл с фактическими индексами событий. Три бара ожидания —
- * настройка проекта, а не универсальное числовое правило книг.
+ * Проверяет только закрытые бары. Для моделей, которым Нисон назначает
+ * следующую сессию, рассматривается именно idx + 1, без продления окна.
  */
 export function resolveSignalLifecycle(
   candles: Candle[],
   idx: number,
   direction: 'long' | 'short',
-  signalClose: number,
+  _signalClose: number,
   bounds: FormationBoundsLite,
   closedCount: number,
-  timeoutBars: number = 3,
   patternName?: string,
 ): SignalLifecycle {
-  let status: SignalStatus = 'pending';
+  const id = getPatternId(patternName ?? '');
   const lastClosedIdx = Math.min(candles.length - 1, closedCount - 1);
+  if (lastClosedIdx <= idx) return state('pending', null);
 
-  if (getPatternId(patternName ?? '') === 'TWO_CROWS') {
-    // ЯС гл. 6: именно четвёртая сессия показывает, вернулась ли цена к
-    // недавним максимумам. Общее требование закрыться ниже всей формации
-    // здесь неприменимо — оно искусственно откладывает книжное подтверждение.
-    if (lastClosedIdx <= idx) {
-      return { status: 'pending', confirmationIndex: null, invalidationIndex: null, expirationIndex: null };
-    }
-    const fourthIndex = idx + 1;
-    return candles[fourthIndex].high < bounds.patternHigh
-      ? { status: 'confirmed', confirmationIndex: fourthIndex, invalidationIndex: null, expirationIndex: null }
-      : { status: 'invalidated', confirmationIndex: null, invalidationIndex: fourthIndex, expirationIndex: null };
+  const patternCandle = candles[idx];
+  const nextIndex = idx + 1;
+  const next = candles[nextIndex];
+
+  if (id === 'INVERTED_HAMMER') {
+    // ЯС гл. 5 и глоссарий: гэп открытия выше тела либо белая свеча с более
+    // высоким закрытием подтверждают бычий характер в следующей сессии.
+    const confirmed = next.open > patternCandle.bodyTop
+      || (next.isBullish && next.close > patternCandle.close);
+    return state(confirmed ? 'confirmed' : 'invalidated', nextIndex);
   }
 
-  for (let i = idx + 1; i <= lastClosedIdx; i++) {
-    status = stepSignal(status, direction, signalClose, bounds, candles[i]);
-    if (status === 'confirmed') {
-      return { status, confirmationIndex: i, invalidationIndex: null, expirationIndex: null };
-    }
-    if (status === 'invalidated') {
-      return { status, confirmationIndex: null, invalidationIndex: i, expirationIndex: null };
-    }
-    if (i - idx >= timeoutBars) {
-      return { status: 'expired', confirmationIndex: null, invalidationIndex: null, expirationIndex: i };
-    }
+  if (id === 'HANGING_MAN') {
+    // ЯС гл. 4: открытие ниже тела либо чёрная свеча с закрытием ниже
+    // закрытия повешенного. ЗГ гл. 3 также называет закрытие ниже тела.
+    const confirmed = next.open < patternCandle.bodyBottom
+      || next.close < patternCandle.bodyBottom
+      || (next.isBearish && next.close < patternCandle.close);
+    return state(confirmed ? 'confirmed' : 'invalidated', nextIndex);
   }
-  return { status: 'pending', confirmationIndex: null, invalidationIndex: null, expirationIndex: null };
+
+  if (id === 'TWO_CROWS') {
+    // ЯС гл. 6: если на четвёртой сессии цена не вернулась к недавним
+    // максимумам, можно ожидать дальнейшее снижение.
+    return state(next.high < bounds.patternHigh ? 'confirmed' : 'invalidated', nextIndex);
+  }
+
+  if (id === 'LAST_ENGULFING_BOTTOM' || id === 'LAST_ENGULFING_TOP') {
+    // ЗГ гл. 3: ориентир — close поглощающей (второй) свечи, а не high/low
+    // всей двухсвечной формации.
+    const confirmed = id === 'LAST_ENGULFING_BOTTOM'
+      ? next.close > patternCandle.close
+      : next.close < patternCandle.close;
+    return state(confirmed ? 'confirmed' : 'invalidated', nextIndex);
+  }
+
+  if (id === 'THRUSTING' || id === 'IN_NECK' || id === 'ON_NECK') {
+    // ЯС гл. 4: продавать, когда котировки опускаются ниже минимума белой
+    // свечи. Книга не ограничивает ожидание тремя барами и не требует close.
+    for (let i = idx + 1; i <= lastClosedIdx; i++) {
+      if (direction === 'short' && candles[i].low < patternCandle.low) {
+        return state('confirmed', i);
+      }
+    }
+    return state('pending', null);
+  }
+
+  // Защита от ошибочного вызова для завершённой модели: дополнительный
+  // проектный фильтр здесь не создаётся.
+  return state('confirmed', idx);
 }
 
-/** Совместимая обёртка для вызовов, которым нужен только статус. */
 export function resolveSignalStatus(
   candles: Candle[],
   idx: number,
@@ -122,11 +112,10 @@ export function resolveSignalStatus(
   signalClose: number,
   bounds: FormationBoundsLite,
   closedCount: number,
-  timeoutBars: number = 3,
   patternName?: string,
 ): SignalStatus {
   return resolveSignalLifecycle(
-    candles, idx, direction, signalClose, bounds, closedCount, timeoutBars, patternName,
+    candles, idx, direction, signalClose, bounds, closedCount, patternName,
   ).status;
 }
 
@@ -134,6 +123,6 @@ export function resolveSignalStatus(
 export const STATUS_LABEL: Record<SignalStatus, string> = {
   pending: 'ожидает подтверждения',
   confirmed: 'подтверждён',
-  invalidated: 'отменён (стоп пробит)',
+  invalidated: 'подтверждение не выполнено',
   expired: 'истёк (нет подтверждения)',
 };

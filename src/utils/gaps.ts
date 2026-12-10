@@ -12,7 +12,7 @@
 // акций в кашу из горизонтальных полос — теперь используется строгий канон.
 //
 // Размер окна (% от цены) считается по ширине самого разрыва
-// (gap_top - gap_bottom). Числовой фильтр ширины относится к проекту.
+// (gap_top - gap_bottom). Книжный детектор не отбрасывает окна по размеру.
 //
 // Заполнение окна (fill): последующий диапазон достиг дальней границы зоны.
 // Окончательный прорыв (break) — отдельное событие: закрытие ниже основания
@@ -21,14 +21,11 @@
 //
 // Рыночный контекст: на непрерывном криптовалютном рынке отображение окон
 // отключено правилом проекта (см. также GAP_PATTERNS_ENABLED в pattern_engine.ts).
-// Порог MIN_GAP_PCT — проектный фильтр микрогэпов, а не книжный числовой закон.
+// Лимит отображения применяется только на границе UI, не в аналитике.
 
 import type { CandleDTO, GapDTO } from '../api/types';
 
-/** Минимальная ширина разрыва (% от цены): микрогэпы игнорируются. */
-export const MIN_GAP_PCT = 1.0;
-
-/** Сколько последних гэпов отдавать на график (остальные — шум истории). */
+/** Сколько последних гэпов отдавать на график (остальные остаются в анализе). */
 export const MAX_DISPLAY_GAPS = 8;
 
 /**
@@ -52,12 +49,12 @@ export function detectGaps(
       const bottom = prev.high;
       const top = cur.low;
       const pct = ((top - bottom) / bottom) * 100;
-      if (pct >= MIN_GAP_PCT) gaps.push(mkGap(prev, cur, i, bottom, top, 'up', pct));
+      gaps.push(mkGap(prev, cur, i, bottom, top, 'up', pct));
     } else if (cur.high < prev.low) {
       const bottom = cur.high;
       const top = prev.low;
       const pct = ((top - bottom) / bottom) * 100;
-      if (pct >= MIN_GAP_PCT) gaps.push(mkGap(prev, cur, i, bottom, top, 'down', pct));
+      gaps.push(mkGap(prev, cur, i, bottom, top, 'down', pct));
     }
   }
   // P3-5: статусы заполнений за один обратный проход O(n + g) вместо
@@ -87,7 +84,7 @@ export function detectGaps(
     g.broken = g.direction === 'up' ? minClose < g.bottom : maxClose > g.top;
     g.unfilled = !g.filled;
   }
-  return gaps.slice(-MAX_DISPLAY_GAPS).map(({ _gapIndex, ...dto }) => dto as GapDTO);
+  return gaps.map(({ _gapIndex, ...dto }) => dto as GapDTO);
 }
 
 function mkGap(

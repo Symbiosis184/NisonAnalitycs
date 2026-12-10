@@ -26,6 +26,10 @@ export interface PatternScanOptions {
   toIndex?: number;
 }
 
+// ЯС допускает повторную проверку экстремума через несколько сессий.
+// Пять сессий — проектная граница поиска, а не число из книги.
+const TWEEZER_MAX_SESSION_GAP = 5;
+
 const CONTEXT_ONLY_IDS = new Set<PatternId>([
   'VOL_SPIN_ACCUMULATION', 'VOL_SPIN_DISTRIBUTION',
   'LEVEL_TEST_BULL', 'LEVEL_TEST_BEAR',
@@ -111,6 +115,19 @@ export function scanPatternCandidates(
         PatternDetector.isNeckFamily(previous, candle, history),
         PatternDetector.isLastEngulfing(previous, candle, history),
       );
+
+      // Пинцет может формироваться не только на соседних сессиях. В границы
+      // включаются промежуточные свечи, чтобы stop/confirmation использовали
+      // фактический диапазон всей наблюдаемой формации.
+      for (let lag = 2; lag <= TWEEZER_MAX_SESSION_GAP && lag <= i; lag++) {
+        const firstIndex = i - lag;
+        const first = candles[firstIndex];
+        const priorToFirst = candles.slice(0, firstIndex);
+        const bottom = PatternDetector.isTweezerBottom(first, candle, priorToFirst, context);
+        if (bottom.found) checks.push({ ...bottom, formationSize: lag + 1 });
+        const top = PatternDetector.isTweezerTop(first, candle, priorToFirst, context);
+        if (top.found) checks.push({ ...top, formationSize: lag + 1 });
+      }
     }
 
     if (i >= 2) {
@@ -137,7 +154,6 @@ export function scanPatternCandidates(
       checks.push(
         PatternDetector.isRisingThree(closed),
         PatternDetector.isFallingThree(closed),
-        PatternDetector.isLadderBottom(closed),
       );
     }
     if (i >= 5) checks.push(PatternDetector.isGappingPlay(closed, context));
@@ -167,7 +183,9 @@ export function scanPatternCandidates(
 
   const unique = new Map<string, PatternCandidate>();
   for (const candidate of found) {
-    unique.set(`${candidate.name}|${candidate.patternEndIdx}`, candidate);
+    const key = `${candidate.name}|${candidate.patternEndIdx}`;
+    // Для пинцетов приоритет у ближайшей пары; дальние дубли не перезаписывают её.
+    if (!unique.has(key)) unique.set(key, candidate);
   }
   return [...unique.values()];
 }

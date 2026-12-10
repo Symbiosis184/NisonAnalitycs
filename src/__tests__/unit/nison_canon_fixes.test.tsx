@@ -63,8 +63,17 @@ describe('P0-1: повешенный (гл. 4 ЯС, «Молот и повеше
     expect(res.name).toContain('ПОВЕШЕННЫЙ');
   });
 
-  it('та же свеча после спада НЕ детектится (нет контекста роста)', () => {
+  it('после краткого отскока внутри major decline модель остаётся видимой', () => {
     const prev = zigDown(30, 150, 0.6);
+    const res = PatternDetector.isHangingMan(hangingShape(prev[prev.length - 1].close), prev);
+    expect(res.found).toBe(true);
+  });
+
+  it('при монотонном снижении без локального роста не детектится', () => {
+    const prev = Array.from({ length: 30 }, (_, i) => {
+      const close = 150 - i * 0.6;
+      return new Candle({ time: 2000 + i, open: close + 0.1, high: close + 0.4, low: close - 0.4, close, volume: 100 });
+    });
     const res = PatternDetector.isHangingMan(hangingShape(prev[prev.length - 1].close), prev);
     expect(res.found).toBe(false);
   });
@@ -135,7 +144,7 @@ describe('A1: отмена ошибочного P0-3 — downgap side-by-side wh
     expect(getPatternId('ГЭП СМЕЖНЫХ ЧЁРНЫХ СВЕЧЕЙ')).not.toBe('SIDE_BY_SIDE_GAP_BLACK_DOWN');
     expect(CANONICAL_PATTERN_NAMES.some(([name]) => name === 'ГЭП СМЕЖНЫХ ЧЁРНЫХ СВЕЧЕЙ')).toBe(false);
     expect(getPatternId('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)')).toBe('SIDE_BY_SIDE_GAP_DOWN');
-    expect(requiresNextCandleConfirmation('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)')).toBe(true);
+    expect(requiresNextCandleConfirmation('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)')).toBe(false);
     expect(getPatternCandleCount('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)')).toBe(3);
     expect(isReversalPatternName('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)')).toBe(false); // продолжение
   });

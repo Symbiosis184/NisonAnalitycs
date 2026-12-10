@@ -86,9 +86,10 @@ export const CANONICAL_PATTERN_NAMES: ReadonlyArray<[string, PatternId]> = [
   ['КОНТРАТАКА (МЕДВЕЖЬЯ)', 'COUNTERATTACK_BEAR'],
   ['РАЗДЕЛЕНИЕ (БЫЧЬЕ)', 'SEPARATING_LINE_BULL'],
   ['РАЗДЕЛЕНИЕ (МЕДВЕЖЬЕ)', 'SEPARATING_LINE_BEAR'],
-  // ИСПРАВЛЕНО (гл. 4 ЯС): «ниже шеи» и «на шее» — отдельные модели.
-  ['НИЖЕ ШЕИ', 'IN_NECK'],
-  ['НА ШЕЕ', 'ON_NECK'],
+  // ЯС гл. 4: «ниже шеи» — on-neck (закрытие около минимума чёрной свечи),
+  // «на шее» — in-neck (закрытие чуть выше её закрытия).
+  ['НИЖЕ ШЕИ', 'ON_NECK'],
+  ['НА ШЕЕ', 'IN_NECK'],
   ['ТОЛЧОК', 'THRUSTING'],
   ['ДВОЙНОЙ ТОЛЧОК (БЫЧИЙ)', 'DOUBLE_THRUSTING_BULL'],
   // ОТМЕНА ошибочного P0-3: downgap side-by-side white lines (гл. 7 ЯС,
@@ -155,7 +156,7 @@ export const REVERSAL_PATTERN_IDS: readonly PatternId[] = [
   'ABANDONED_BABY_BOTTOM', 'ABANDONED_BABY_TOP',
   'THREE_WHITE_SOLDIERS', 'THREE_BLACK_CROWS', 'THREE_IDENTICAL_CROWS',
   'TWO_CROWS', 'THREE_MOUNTAINS', 'THREE_RIVERS',
-  'TOWER_TOP', 'TOWER_BOTTOM', 'LADDER_BOTTOM',
+  'TOWER_TOP', 'TOWER_BOTTOM',
   'BULL_HARAMI', 'BEAR_HARAMI', 'BULL_HARAMI_CROSS', 'BEAR_HARAMI_CROSS',
   'TWEEZER_BOTTOM', 'TWEEZER_TOP',
   'BELT_HOLD_BULL', 'BELT_HOLD_BEAR',
@@ -179,38 +180,27 @@ export function isDojiPatternName(patternName: string): boolean {
 }
 
 /**
- * Модели, требующие подтверждения следующей закрытой свечой.
- * ИСПРАВЛЕНО по канону:
- *  - «две взлетевшие вороны» требуют оценки четвёртой сессии;
- *  - смежные белые свечи подтверждаются следующей сессией;
- *  - «ключевой разворот» и «спружинивания» — завершённые формации;
- *  - «три белых солдата / чёрных вороны», звёзды, поглощения — завершённые;
- *  - односвечные гл. 3, харами, твизеры, пояс, контратака, разделение,
- *    татами, толчок/шея — требуют подтверждения.
+ * Только модели, для которых книги задают отдельное последующее ценовое
+ * подтверждение. Здесь нет общего класса «все односвечные/харами/пинцеты»:
+ * завершённая формация подтверждается собственным последним баром.
+ *
+ * ЯС: повешенный и перевернутый молот — следующая сессия; две вороны —
+ * четвёртая сессия; ниже шеи/на шее/толчок — выход ниже минимума белой свечи.
+ * ЗГ гл. 3: последнее поглощение — закрытие за close второй свечи модели.
  */
 export const CONFIRMATION_REQUIRED_IDS: readonly PatternId[] = [
-  // гл. 3 ЯС: все односвечные теневые
-  'HAMMER', 'IMPERFECT_HAMMER', 'INVERTED_HAMMER', 'HANGING_MAN', 'SHOOTING_STAR',
-  'DOJI', 'DRAGONFLY_DOJI', 'GRAVESTONE_DOJI', 'LONG_LEGGED_DOJI', 'RICKSHAW_MAN',
-  'HIGH_WAVE',
-  'BELT_HOLD_BULL', 'BELT_HOLD_BEAR',
-  // гл. 6 ЯС: неполные формации
-  'BULL_HARAMI', 'BEAR_HARAMI', 'BULL_HARAMI_CROSS', 'BEAR_HARAMI_CROSS',
-  'TATAMI', 'SEPARATING_LINE_BULL', 'SEPARATING_LINE_BEAR',
-  'TWO_CROWS', 'SIDE_BY_SIDE_GAP', 'SIDE_BY_SIDE_GAP_DOWN',
-  'THRUSTING', 'IN_NECK', 'ON_NECK', 'DOUBLE_THRUSTING_BULL',
-  'COUNTERATTACK_BULL', 'COUNTERATTACK_BEAR',
-  'TWEEZER_BOTTOM', 'TWEEZER_TOP',
-  // гл. 7 ЯС: ослабленные формы
-  'ADVANCE_BLOCK', 'STALLED',
-  // гл. 15 ЯС: объёмные контекстные
-  'VOL_SPIN_ACCUMULATION', 'VOL_SPIN_DISTRIBUTION',
-  'LEVEL_TEST_BULL', 'LEVEL_TEST_BEAR',
-  'TREND_PULLBACK_WHITE', 'TREND_PULLBACK_BLACK',
+  'INVERTED_HAMMER', 'HANGING_MAN', 'TWO_CROWS',
+  'THRUSTING', 'IN_NECK', 'ON_NECK',
+  'LAST_ENGULFING_BOTTOM', 'LAST_ENGULFING_TOP',
 ];
 
-export function requiresNextCandleConfirmation(patternName: string): boolean {
+export function requiresPriceConfirmation(patternName: string): boolean {
   return matchesPatternId(patternName, CONFIRMATION_REQUIRED_IDS);
+}
+
+/** Совместимость со старыми потребителями; ожидание не всегда ограничено одной свечой. */
+export function requiresNextCandleConfirmation(patternName: string): boolean {
+  return requiresPriceConfirmation(patternName);
 }
 
 /**

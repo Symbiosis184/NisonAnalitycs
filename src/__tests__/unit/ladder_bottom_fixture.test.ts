@@ -27,17 +27,14 @@ describe('P2-1e/B3: фикстура «Лестничное дно» (вспом
     expect(res.formationSize).toBe(5);
   });
 
-  it('детектирует фикстуру в составе длинной истории (сканер) и возвращает корректные границы', () => {
+  it('не попадает в книжный сканер сигналов, оставаясь отдельным справочным детектором', () => {
     let seq = 10_000;
     const remap = (arr: Candle[]) => arr.map(x => new Candle({
       time: ++seq, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume,
     }));
     const candles = [...remap(flat(20, 110)), ...remap(canonicalLadderBottom)];
     const found = scanPatternCandidates(candles).filter(p => p.name === 'ЛЕСТНИЧНОЕ ДНО');
-    expect(found.length).toBeGreaterThan(0);
-    const hit = found[found.length - 1];
-    expect(hit.patternEndIdx).toBe(candles.length - 1);
-    expect(hit.formationSize).toBe(5);
+    expect(found).toEqual([]);
   });
 
   it('не детектирует, если четвёртая свеча продолжает серию вниз (закрытие ниже третьего дна)', () => {

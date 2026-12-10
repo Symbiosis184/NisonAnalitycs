@@ -36,15 +36,37 @@ import { render } from '@testing-library/react';
 if (!(window as any).matchMedia) {
   (window as any).matchMedia = (q: string) => ({ matches: false, media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
 }
-import { detectGaps, MIN_GAP_PCT } from './utils/gaps';
+import { detectGaps } from './utils/gaps';
 import type { CandleDTO, GapDTO, PatternDTO, SignalDTO } from './api/types';
 
 const bar = (time: number, o: number, h: number, l: number, c: number): CandleDTO =>
   ({ time, open: o, high: h, low: l, close: c, volume: 10 });
 
-describe('гэпы: порог и рынок', () => {
-  it('минимальный порог — 1% (микрогэпы отсекаются)', () => {
-    expect(MIN_GAP_PCT).toBe(1.0);
+describe('гэпы: книжная геометрия и рынок', () => {
+  it('окно меньше 1% сохраняется: книга не задаёт минимальный процент', () => {
+    const gaps = detectGaps([
+      bar(0, 99, 100, 98, 99.5),
+      bar(1, 100.4, 101, 100.5, 100.8),
+    ], 'stock');
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0].bottom).toBe(100);
+    expect(gaps[0].top).toBe(100.5);
+    expect(gaps[0].pct).toBeLessThan(1);
+  });
+
+  it('аналитика возвращает все активные окна, а не только последние восемь', () => {
+    const candles: CandleDTO[] = [];
+    let base = 100;
+    let time = 0;
+    for (let i = 0; i < 9; i++) {
+      candles.push(bar(time++, base - 0.2, base + 1, base - 1.2, base));
+      candles.push(bar(time++, base + 4, base + 4.5, base + 3.5, base + 4.2));
+      base += 4.5;
+    }
+    const gaps = detectGaps(candles, 'stock');
+    expect(gaps).toHaveLength(9);
+    expect(gaps[0].time).toBe(1);
+    expect(gaps.every(g => !g.broken)).toBe(true);
   });
 
   it('overnight-открытие без разрыва диапазонов — НЕ гэп (канон Нисона)', () => {
@@ -58,7 +80,7 @@ describe('гэпы: порог и рынок', () => {
     expect(detectGaps(candles, 'stock')).toHaveLength(0);
   });
 
-  it('настоящий гэп: low текущей выше high предыдущей (разрыв ≥ 1%)', () => {
+  it('настоящий гэп: low текущей выше high предыдущей', () => {
     const candles = [
       bar(0, 100, 101, 99, 100),
       bar(86400000, 103.5, 105, 102.5, 104), // low 102.5 > high 101 → разрыв 1.485%
@@ -68,7 +90,6 @@ describe('гэпы: порог и рынок', () => {
     expect(gaps[0].direction).toBe('up');
     expect(gaps[0].bottom).toBeCloseTo(101);
     expect(gaps[0].top).toBeCloseTo(102.5);
-    expect(gaps[0].pct).toBeGreaterThanOrEqual(MIN_GAP_PCT);
   });
 
   it('нисходящий гэп: high текущей ниже low предыдущей', () => {

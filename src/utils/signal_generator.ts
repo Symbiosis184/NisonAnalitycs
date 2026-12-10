@@ -5,7 +5,7 @@ import { Candle } from './candle';
 import type { PatternMarket } from './pattern_engine';
 import { atr } from './indicators';
 import { patternStory } from './patterns';
-import { requiresNextCandleConfirmation } from './pattern_ids';
+import { isReversalPatternName, requiresPriceConfirmation } from './pattern_ids';
 import { nearestStructuralTarget } from './nison_targets';
 import { resolveSignalLifecycle, type SignalStatus } from './signal_lifecycle';
 import { computeSignalQuality } from './signal_quality';
@@ -13,6 +13,7 @@ import type { Zone } from './zone_voter';
 import { evaluatePricePath, type PricePathInfo } from './price_path';
 import { detectPhase, type PhaseInfo } from './wyckoff';
 import { scanPatternCandidates, type PatternCandidate } from './pattern_scanner';
+import { getTrendMacro } from './trend_detection';
 
 export interface MarketContext {
   zones: { support: Zone[]; resistance: Zone[] };
@@ -79,7 +80,7 @@ export class SignalGenerator {
     let confirmationIndex: number | null;
     let entryIndex: number | null;
 
-    if (requiresNextCandleConfirmation(candidate.name)) {
+    if (requiresPriceConfirmation(candidate.name)) {
       const lifecycle = resolveSignalLifecycle(
         candles,
         patternEndIdx,
@@ -87,7 +88,6 @@ export class SignalGenerator {
         patternCandle.close,
         candidate,
         closedCount,
-        3,
         candidate.name,
       );
       if (lifecycle.status === 'invalidated' || lifecycle.status === 'expired') return null;
@@ -99,6 +99,22 @@ export class SignalGenerator {
       status = 'confirmed';
       confirmationIndex = patternEndIdx;
       entryIndex = patternEndIdx;
+    }
+
+    // ЯС гл. 4: разворотный сигнал прежде всего завершает старую тенденцию.
+    // Новая позиция по нему должна соответствовать основному тренду. Само
+    // книжное предупреждение остаётся в detectPatterns, а здесь отклоняется
+    // только противонаправленный торговый сценарий. Классификация основного
+    // тренда — проектная формализация качественного правила, не число Нисона.
+    if (isReversalPatternName(candidate.name)) {
+      const prior = candles.slice(0, candidate.patternStartIdx);
+      if (prior.length > 0) {
+        const majorTrend = getTrendMacro(prior, prior[prior.length - 1].close);
+        const opposed = direction === 'long'
+          ? majorTrend === 'НИСХОДЯЩИЙ'
+          : majorTrend === 'ВОСХОДЯЩИЙ';
+        if (opposed) return null;
+      }
     }
 
     const referenceIndex = entryIndex ?? patternEndIdx;
