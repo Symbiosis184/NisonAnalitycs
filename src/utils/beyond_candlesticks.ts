@@ -187,12 +187,9 @@ export interface KagiSegment {
 }
 
 /** Kagi по закрытиям с фиксированным или процентным порогом разворота. */
-// P3-3: ограничение реализации (задокументировано, поведение не меняем).
-// По ЗГ (раздел Kagi) толщина линии инь/ян может меняться ВНУТРИ вертикальной
-// линии в момент перехода через предыдущее плечо/талию. Здесь стиль (yin/yang)
-// вычисляется на конец сегмента и применяется к сегменту целиком — смена
-// толщины внутри сегмента не отображается. Упрощение принято осознанно:
-// потребители (рендер) работают с сегментами как атомарными линиями.
+// По ЗГ (раздел Kagi) толщина меняется ВНУТРИ вертикальной линии при переходе
+// через предыдущее плечо/талию. Такой переход представлен двумя смежными
+// атомарными отрезками: до уровня — прежний стиль, после него — новый.
 export function kagi(
   points: ClosePoint[],
   reversal: KagiReversalSetting,
@@ -218,17 +215,46 @@ export function kagi(
     if (previousShoulder !== null && price > previousShoulder) style = 'yang';
     if (previousWaist !== null && price < previousWaist) style = 'yin';
   };
+  const pushSegment = (
+    point: ClosePoint,
+    startPrice: number,
+    direction: ChartDirection,
+    isReversal: boolean,
+  ) => {
+    const crossesShoulder = direction === 'up' && style === 'yin' &&
+      previousShoulder !== null && startPrice <= previousShoulder && point.close > previousShoulder;
+    const crossesWaist = direction === 'down' && style === 'yang' &&
+      previousWaist !== null && startPrice >= previousWaist && point.close < previousWaist;
+    const crossingPrice = crossesShoulder ? previousShoulder : crossesWaist ? previousWaist : null;
+
+    if (crossingPrice !== null && crossingPrice !== startPrice) {
+      segments.push({
+        startTime: anchorTime, endTime: point.time,
+        startPrice, endPrice: crossingPrice,
+        direction, reversal: isReversal, style,
+      });
+      style = crossesShoulder ? 'yang' : 'yin';
+      segments.push({
+        startTime: point.time, endTime: point.time,
+        startPrice: crossingPrice, endPrice: point.close,
+        direction, reversal: false, style,
+      });
+      return;
+    }
+
+    updateStyle(point.close);
+    segments.push({
+      startTime: anchorTime, endTime: point.time,
+      startPrice, endPrice: point.close,
+      direction, reversal: isReversal, style,
+    });
+  };
 
   for (const point of clean.slice(1)) {
     if (direction === null) {
       if (Math.abs(point.close - anchorPrice) < thresholdAt(anchorPrice)) continue;
       direction = point.close > anchorPrice ? 'up' : 'down';
-      updateStyle(point.close);
-      segments.push({
-        startTime: anchorTime, endTime: point.time,
-        startPrice: anchorPrice, endPrice: point.close,
-        direction, reversal: false, style,
-      });
+      pushSegment(point, anchorPrice, direction, false);
       anchorTime = point.time;
       anchorPrice = point.close;
       continue;
@@ -250,13 +276,8 @@ export function kagi(
       if (currentDirection === 'up') previousShoulder = anchorPrice;
       else previousWaist = anchorPrice;
     }
-    updateStyle(point.close);
     direction = nextDirection;
-    segments.push({
-      startTime: anchorTime, endTime: point.time,
-      startPrice: anchorPrice, endPrice: point.close,
-      direction, reversal: !extendsLine, style,
-    });
+    pushSegment(point, anchorPrice, direction, !extendsLine);
     anchorTime = point.time;
     anchorPrice = point.close;
   }
