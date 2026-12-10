@@ -112,7 +112,7 @@ export function scanPatternCandidates(
         PatternDetector.isBearishBelt(previous, candle, history, context),
         PatternDetector.isCounterattack(previous, candle, history, context),
         PatternDetector.isSeparatingLines(previous, candle, history),
-        PatternDetector.isNeckFamily(previous, candle, history),
+        PatternDetector.isNeckFamily(previous, candle, history, context),
         PatternDetector.isLastEngulfing(previous, candle, history),
       );
 
@@ -132,8 +132,8 @@ export function scanPatternCandidates(
 
     if (i >= 2) {
       checks.push(
-        PatternDetector.isMorningStar(closed),
-        PatternDetector.isEveningStar(closed),
+        PatternDetector.isMorningStar(closed, context),
+        PatternDetector.isEveningStar(closed, context),
         PatternDetector.isThreeWhiteSoldiers(closed),
         PatternDetector.isThreeBlackCrows(closed),
         PatternDetector.isAdvanceBlock(closed),
@@ -150,7 +150,8 @@ export function scanPatternCandidates(
       );
     }
     if (i >= 3) checks.push(PatternDetector.isMatHold(closed));
-    if (i >= 4) {
+    // Минимальная книжная формация: импульс + две малые + подтверждение.
+    if (i >= 3) {
       checks.push(
         PatternDetector.isRisingThree(closed),
         PatternDetector.isFallingThree(closed),
