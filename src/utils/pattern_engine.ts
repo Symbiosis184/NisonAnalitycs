@@ -822,22 +822,25 @@ export class PatternDetector {
   }
 
   static isCounterattack(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
-    if (patternContext(context).market !== 'stocks') return { found: false, name: '' };
+    const market = patternContext(context).market;
     const closeTol = Math.max(c1.close * 0.001, ((c1.totalRange + c2.totalRange) / 2) * 0.1);
     if (Math.abs(c1.close - c2.close) > closeTol) return { found: false, name: '' };
-    // PR #44 (#A5, гл. 3 ЯС «Построение японских свечей»): длинное тело — заметно
-    // бо́льшее ПО ОТНОШЕНИЮ к предшествующим; OR с абсолютной мерой — как в belt'ах
-    // и остальных моделях (проектная эвристика).
     const winCA1 = this.relWindow(prev, prev.length - 1);
     const winCA2 = this.relWindow([...prev, c1], prev.length);
-    if (!((this.isLongRelative(c1, winCA1) || c1.isLongCandle) && (this.isLongRelative(c2, winCA2) || c2.isLongCandle))) return { found: false, name: '' };
+    const firstLong = this.isLongRelative(c1, winCA1) || c1.isLongCandle;
+    const secondLong = this.isLongRelative(c2, winCA2) || c2.isLongCandle;
+    // На непрерывном рынке встречная свеча может открыться по close предыдущей;
+    // тогда одинаковое закрытие уже не позволяет обоим телам быть длинными.
+    if (!firstLong || (market === 'stocks' && !secondLong)) return { found: false, name: '' };
     const need = c1.totalRange * 0.5;
     const gap = c2.open - c1.close;
+    const bullishOpen = market === 'stocks' ? gap <= -need : c2.open <= c1.close;
+    const bearishOpen = market === 'stocks' ? gap >= need : c2.open >= c1.close;
 
-    if (c1.isBearish && c2.isBullish && gap <= -need && this.precededByReversalDecline(prev)) {
+    if (c1.isBearish && c2.isBullish && bullishOpen && this.precededByReversalDecline(prev)) {
       return { found: true, name: 'КОНТРАТАКА (БЫЧЬЯ)' };
     }
-    if (c1.isBullish && c2.isBearish && gap >= need && this.precededByReversalRally(prev)) {
+    if (c1.isBullish && c2.isBearish && bearishOpen && this.precededByReversalRally(prev)) {
       return { found: true, name: 'КОНТРАТАКА (МЕДВЕЖЬЯ)' };
     }
     return { found: false, name: '' };
@@ -1204,12 +1207,9 @@ export class PatternDetector {
     return { found: true, name: 'ЛЕСТНИЧНОЕ ДНО', formationSize: 5 };
   }
 
-  /**
-   * ИСПРАВЛЕНО (гл. 6 ЯС): «две взлетевшие вороны» — гэповая модель,
-   * требует гейта и контекста восходящего тренда.
-   */
+  /** Две вороны: книжные гэпы на акциях и непрерывный аналог на крипте. */
   static isTwoCrows(candles: Candle[], context?: PatternContext): PatternDetection {
-    if (patternContext(context).market !== 'stocks') return { found: false, name: '' };
+    const market = patternContext(context).market;
     if (candles.length < 3) return { found: false, name: '' };
     const c1 = candles[candles.length - 3];
     const c2 = candles[candles.length - 2];
@@ -1217,9 +1217,12 @@ export class PatternDetector {
 
     if (!(c1.isBullish && (this.isLongRelative(c1, this.relWindow(candles, candles.length - 3)) || c1.isLongCandle))) return { found: false, name: '' };
     if (!(c2.isBearish && c3.isBearish)) return { found: false, name: '' };
-    if (c2.open <= c1.close) return { found: false, name: '' };
-    if (c2.close <= c1.close) return { found: false, name: '' };
-    if (!(c3.open > c2.open && c3.close < c2.close && c3.close > c1.close)) return { found: false, name: '' };
+    const stockGeometry = c2.open > c1.close && c2.close > c1.close &&
+      c3.open > c2.open && c3.close < c2.close && c3.close > c1.close;
+    const cryptoGeometry = c2.open >= c1.close && c2.close > c1.bodyMid &&
+      c3.open <= c2.open && c3.open >= c2.close &&
+      c3.close < c2.close && c3.close > c1.bodyMid;
+    if (!(market === 'stocks' ? stockGeometry : cryptoGeometry)) return { found: false, name: '' };
     if (!this.precededByRally(candles.slice(0, -3))) return { found: false, name: '' };
 
     let name = 'ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ';
@@ -1228,24 +1231,30 @@ export class PatternDetector {
   }
 
   static isAbandonedBaby(candles: Candle[], context?: PatternContext): PatternDetection {
-    if (patternContext(context).market !== 'stocks') return { found: false, name: '' };
+    const market = patternContext(context).market;
     if (candles.length < 3) return { found: false, name: '' };
     const c1 = candles[candles.length - 3];
     const c2 = candles[candles.length - 2];
     const c3 = candles[candles.length - 1];
     if (!c2.isDoji) return { found: false, name: '' };
 
-    if (c1.isBearish && c2.high < c1.low && c3.isBullish && c3.low > c2.high) {
+    const stockBottom = c2.high < c1.low && c3.low > c2.high;
+    const stockTop = c2.low > c1.high && c3.high < c2.low;
+    // Без разрывов дожи должна обновить экстремум, а третья свеча —
+    // перекрыть весь диапазон дожи противоположным закрытием.
+    const cryptoBottom = c2.low <= c1.low && c3.close > c2.high;
+    const cryptoTop = c2.high >= c1.high && c3.close < c2.low;
+    if (c1.isBearish && c3.isBullish && (market === 'stocks' ? stockBottom : cryptoBottom)) {
       return { found: true, name: 'ПОКИНУТЫЙ МЛАДЕНЕЦ (НИЗ)' };
     }
-    if (c1.isBullish && c2.low > c1.high && c3.isBearish && c3.high < c2.low) {
+    if (c1.isBullish && c3.isBearish && (market === 'stocks' ? stockTop : cryptoTop)) {
       return { found: true, name: 'ПОКИНУТЫЙ МЛАДЕНЕЦ (ВЕРХ)' };
     }
     return { found: false, name: '' };
   }
 
   static isTasuki(candles: Candle[], context?: PatternContext): PatternDetection {
-    if (patternContext(context).market !== 'stocks') return { found: false, name: '' };
+    const market = patternContext(context).market;
     if (candles.length < 3) return { found: false, name: '' };
     const c1 = candles[candles.length - 3];
     const c2 = candles[candles.length - 2];
@@ -1254,13 +1263,19 @@ export class PatternDetector {
     const opensInsideSecond = c3.open >= c2.bodyBottom && c3.open <= c2.bodyTop;
     if (!similarBodies || !opensInsideSecond) return { found: false, name: '' };
 
-    if (c1.isBullish && c2.isBullish && c3.isBearish && c2.low > c1.high &&
-      c3.close >= c1.high && c3.close < c2.low &&
+    const stockUp = c2.low > c1.high && c3.close >= c1.high && c3.close < c2.low;
+    const stockDown = c2.high < c1.low && c3.close > c2.high && c3.close <= c1.low;
+    // На крипте окно заменяется продолжением close, а третья свеча
+    // возвращается в пределы движения, не закрывая его полностью.
+    const cryptoUp = c2.close > c1.close && c3.close < c2.close && c3.close > c1.close;
+    const cryptoDown = c2.close < c1.close && c3.close > c2.close && c3.close < c1.close;
+    if (c1.isBullish && c2.isBullish && c3.isBearish &&
+      (market === 'stocks' ? stockUp : cryptoUp) &&
       this.precededByRally(candles.slice(0, -3))) {
       return { found: true, name: 'ТАСУКИ ВОСХОДЯЩЕГО ГЭПА' };
     }
-    if (c1.isBearish && c2.isBearish && c3.isBullish && c2.high < c1.low &&
-      c3.close > c2.high && c3.close <= c1.low &&
+    if (c1.isBearish && c2.isBearish && c3.isBullish &&
+      (market === 'stocks' ? stockDown : cryptoDown) &&
       this.precededByDecline(candles.slice(0, -3))) {
       return { found: true, name: 'ТАСУКИ НИСХОДЯЩЕГО ГЭПА' };
     }
@@ -1268,34 +1283,37 @@ export class PatternDetector {
   }
 
   static isGappingSideBySide(candles: Candle[], context?: PatternContext): PatternDetection {
-    if (patternContext(context).market !== 'stocks') return { found: false, name: '' };
+    const market = patternContext(context).market;
     if (candles.length < 3) return { found: false, name: '' };
     const c0 = candles[candles.length - 3];
     const c1 = candles[candles.length - 2];
     const c2 = candles[candles.length - 1];
-    // ОТМЕНА ошибочного P0-3 (гл. 7 ЯС, глоссарий А): downgap side-by-side
-    // white lines — ДВЕ БЕЛЫЕ свечи после гэпа вниз на падающем рынке,
-    // медвежий сигнал продолжения. Ветка с ЧЁРНЫМИ свечами («ГЭП СМЕЖНЫХ
-    // ЧЁРНЫХ СВЕЧЕЙ») канону не соответствует и удалена вместе с методом
-    // isGappingSideBySideLegacy и ID SIDE_BY_SIDE_GAP_BLACK_DOWN.
-    if (Math.abs(c1.open - c2.open) / c1.open > 0.005 ||
-      Math.abs(c1.body - c2.body) > Math.max(c1.body, c2.body) * 0.3) {
+    if (!c1.isBullish || !c2.isBullish) return { found: false, name: '' };
+    const similarBodies = Math.abs(c1.body - c2.body) <= Math.max(c1.body, c2.body) * 0.3;
+    const continuousTol = this.adaptiveTol([c0, c1], 0.15);
+    const stockPair = Math.abs(c1.open - c2.open) / c1.open <= 0.005;
+    const cryptoPair = Math.abs(c2.open - c1.close) <= continuousTol;
+    if (!similarBodies || !(market === 'stocks' ? stockPair : cryptoPair)) {
       return { found: false, name: '' };
     }
 
-    if (c0.isBullish && c1.isBullish && c2.isBullish &&
-      c1.low > c0.high && this.precededByRally(candles.slice(0, -3))) {
+    const stockUp = c1.low > c0.high;
+    const stockDown = c1.high < c0.low;
+    const cryptoUp = c1.close > c0.close && c2.close > c1.close;
+    const cryptoDown = c1.close < c0.close;
+    if (c0.isBullish && (market === 'stocks' ? stockUp : cryptoUp) &&
+      this.precededByRally(candles.slice(0, -3))) {
       return { found: true, name: 'ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ' };
     }
-    if (c0.isBearish && c1.isBullish && c2.isBullish &&
-      c1.high < c0.low && this.precededByDecline(candles.slice(0, -3))) {
+    if (c0.isBearish && (market === 'stocks' ? stockDown : cryptoDown) &&
+      this.precededByDecline(candles.slice(0, -3))) {
       return { found: true, name: 'ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)' };
     }
     return { found: false, name: '' };
   }
 
   static isGappingPlay(candles: Candle[], context?: PatternContext): PatternDetection {
-    if (patternContext(context).market !== 'stocks') return { found: false, name: '' };
+    const market = patternContext(context).market;
     const last = candles[candles.length - 1];
     if (!last) return { found: false, name: '' };
 
@@ -1313,12 +1331,16 @@ export class PatternDetector {
       const avgRange = impulse.reduce((sum, c) => sum + c.totalRange, 0) / impulse.length;
       const move = impulse[impulse.length - 1].close - impulse[0].open;
       const sharpEnough = Math.abs(move) >= Math.max(avgRange * 1.5, consTop - consBot);
+      // На крипте вместо разрыва всего диапазона достаточно закрытия
+      // за границей консолидации: это непрерывный аналог того же пробоя.
+      const breaksUp = market === 'stocks' ? last.low > consTop : last.close > consTop;
+      const breaksDown = market === 'stocks' ? last.high < consBot : last.close < consBot;
 
-      if (last.isBullish && last.low > consTop && move > 0 && sharpEnough &&
+      if (last.isBullish && breaksUp && move > 0 && sharpEnough &&
         this.precededByRally(prior)) {
         return { found: true, name: 'ГЭП НА МАКСИМУМАХ', formationSize: size };
       }
-      if (last.isBearish && last.high < consBot && move < 0 && sharpEnough &&
+      if (last.isBearish && breaksDown && move < 0 && sharpEnough &&
         this.precededByDecline(prior)) {
         return { found: true, name: 'ГЭП НА МИНИМУМАХ', formationSize: size };
       }
