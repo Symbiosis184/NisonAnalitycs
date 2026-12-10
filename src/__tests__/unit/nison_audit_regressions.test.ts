@@ -244,13 +244,13 @@ describe('Ценовое подтверждение стрелок развор�
     c(105.5, 110, 105, 109.5),
   ];
 
-  it('завершённое бычье поглощение подтверждено собственной второй свечой', () => {
+  it('завершённое бычье поглощение распознано, но стрелка ждёт ценовую реакцию', () => {
     const result = detectPatterns(
       [...engulfing, c(109, 109.8, 106, 107)], 'D', STOCKS,
     ).find((p) => p.name.startsWith('БЫЧЬЕ ПОГЛОЩЕНИЕ'));
 
     expect(result?.confirmed).toBe(true);
-    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.priceConfirmed).toBe(false);
     expect(result?.confirmationIndex).toBe(engulfing.length - 1);
   });
 
@@ -267,7 +267,7 @@ describe('Ценовое подтверждение стрелок развор�
 });
 
 describe('Контекстные стрелки дожи', () => {
-  it('дожи после роста даёт медвежье предупреждение на собственной свече', () => {
+  it('дожи после роста остаётся предупреждением без преждевременной стрелки', () => {
     const result = detectPatterns([
       ...rally(),
       c(93, 94, 92.4, 93),
@@ -275,20 +275,33 @@ describe('Контекстные стрелки дожи', () => {
 
     expect(result?.type).toBe('нейтральный');
     expect(result?.confirmed).toBe(true);
-    expect(result?.priceConfirmed).toBe(true);
-    expect(result?.priceDirection).toBe('bearish');
+    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceDirection).toBeUndefined();
     expect(result?.confirmationIndex).toBe(rally().length);
   });
 
-  it('дожи на вершине не требует последующего закрытия ниже своего минимума', () => {
+  it('дожи после роста даёт красную стрелку после закрытия ниже минимума', () => {
+    const result = detectPatterns([
+      ...rally(),
+      c(93, 94, 92.4, 93),
+      c(92.8, 93.8, 91.5, 92),
+    ], 'D', STOCKS).find((p) => p.name === 'ДОДЖИ');
+
+    expect(result?.type).toBe('нейтральный');
+    expect(result?.confirmed).toBe(true);
+    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.priceDirection).toBe('bearish');
+  });
+
+  it('дожи на вершине не получает стрелку без закрытия ниже своего минимума', () => {
     const result = detectPatterns([
       ...rally(),
       c(93, 94, 92.4, 93),
       c(93.1, 93.7, 92.6, 93.2),
     ], 'D', STOCKS).find((p) => p.name === 'ДОДЖИ');
 
-    expect(result?.priceConfirmed).toBe(true);
-    expect(result?.priceDirection).toBe('bearish');
+    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceDirection).toBeUndefined();
   });
 
   it('частые дожи остаются наблюдениями без направленной стрелки', () => {
@@ -387,7 +400,7 @@ describe('Отбитое наступление — оба книжных вар
       c(97.6, 103, 97, 102.5),
       c(102.6, 108, 102, 107.5),
     ];
-    expect(PatternDetector.isAdvanceBlock(strongBodies).found).toBe(false);
+    expect(PatternDetector.isAdvanceBlock(strongBodies)).toBe(false);
   });
 
   it('не срабатывает без предшествующего роста', () => {
