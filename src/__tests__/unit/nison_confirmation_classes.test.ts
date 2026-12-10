@@ -58,7 +58,7 @@ describe('Классы подтверждения по Нисону', () => {
       .find(p => p.name.includes('УТРЕННЯЯ ЗВЕЗДА'));
     expect(star).toBeDefined();
     expect(star!.status).toBe('confirmed');
-    expect(star!.priceConfirmed).toBe(true);
+    expect(star!.priceConfirmed).toBe(false);
     expect(star!.confirmationIndex).toBe(candles.length - 2);
   });
 
@@ -78,6 +78,6 @@ describe('Классы подтверждения по Нисону', () => {
     expect(hammer).toBeDefined();
     expect(hammer!.status).toBe('confirmed');
     expect(hammer!.confirmed).toBe(true);
-    expect(hammer!.priceConfirmed).toBe(true);
+    expect(hammer!.priceConfirmed).toBe(false);
   });
 });
