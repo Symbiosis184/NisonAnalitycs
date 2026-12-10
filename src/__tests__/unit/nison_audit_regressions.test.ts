@@ -3,7 +3,7 @@ import { c } from '../helpers/candles';
 import { PatternDetector } from '../../utils/pattern_engine';
 import { scanPatternCandidates } from '../../utils/pattern_scanner';
 import { detectPatterns } from '../../utils/patterns';
-import { requiresNextCandleConfirmation } from '../../utils/pattern_ids';
+import { getPatternId, isDojiPatternName, requiresPriceConfirmation } from '../../utils/pattern_ids';
 import { resolveSignalLifecycle } from '../../utils/signal_lifecycle';
 
 const STOCKS = { market: 'stocks' as const };
@@ -89,6 +89,27 @@ describe('Регрессии книжных границ и ложных мод�
     ).found).toBe(true);
   });
 
+  it('краткий откат внутри основного роста остаётся предшествующим снижением', () => {
+    const history = [
+      ...rally(12),
+      c(104, 104.4, 101.5, 102),
+      c(102, 102.3, 99.8, 100.2),
+    ];
+    const first = c(100.3, 100.6, 98.8, 99.2);
+    const second = c(98.9, 101.2, 98.7, 100.8);
+    expect(PatternDetector.isBullishEngulfing(first, second, history).found).toBe(true);
+  });
+
+  it('«ниже шеи» относится к минимуму чёрной, «на шее» — к её закрытию', () => {
+    const black = c(110, 111, 99, 100);
+    const onNeck = c(98.5, 99.3, 98.4, 99.1);
+    const inNeck = c(98.5, 100.4, 98.4, 100.2);
+    expect(PatternDetector.isNeckFamily(black, onNeck, decline()).name).toBe('НИЖЕ ШЕИ');
+    expect(PatternDetector.isNeckFamily(black, inNeck, decline()).name).toBe('НА ШЕЕ');
+    expect(getPatternId('НИЖЕ ШЕИ')).toBe('ON_NECK');
+    expect(getPatternId('НА ШЕЕ')).toBe('IN_NECK');
+  });
+
   it('три метода требуют предшествующего тренда', () => {
     expect(PatternDetector.isRisingThree(risingThree).found).toBe(false);
     expect(PatternDetector.isRisingThree([...rally(), ...risingThree]).found).toBe(true);
@@ -160,24 +181,24 @@ describe('Регрессии книжных границ и ложных мод�
 });
 
 describe('Модельно-специфичные подтверждения Нисона', () => {
-  it('две вороны и оба варианта смежных белых свечей ждут следующую сессию', () => {
-    expect(requiresNextCandleConfirmation('ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ')).toBe(true);
-    expect(requiresNextCandleConfirmation('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ')).toBe(true);
-    expect(requiresNextCandleConfirmation('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)')).toBe(true);
+  it('только две вороны из этой группы ждут следующую сессию', () => {
+    expect(requiresPriceConfirmation('ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ')).toBe(true);
+    expect(requiresPriceConfirmation('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ')).toBe(false);
+    expect(requiresPriceConfirmation('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)')).toBe(false);
   });
 
   it('четвёртая сессия ворон подтверждается без возврата к максимумам', () => {
     const bounds = { patternLow: 99, patternHigh: 112 };
     const base = [c(100, 101, 99, 100), c(111, 112, 110, 110.5), c(111, 111.5, 109, 109.5)];
     const confirmed = resolveSignalLifecycle(
-      [...base, c(109.5, 111.9, 108, 109)], 2, 'short', 109.5, bounds, 4, 3,
+      [...base, c(109.5, 111.9, 108, 109)], 2, 'short', 109.5, bounds, 4,
       'ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ',
     );
     expect(confirmed.status).toBe('confirmed');
     expect(confirmed.confirmationIndex).toBe(3);
 
     const returned = resolveSignalLifecycle(
-      [...base, c(109.5, 112, 108, 109)], 2, 'short', 109.5, bounds, 4, 3,
+      [...base, c(109.5, 112, 108, 109)], 2, 'short', 109.5, bounds, 4,
       'ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ',
     );
     expect(returned.status).toBe('invalidated');
@@ -200,20 +221,18 @@ describe('Модельно-специфичные подтверждения Н�
     expect(confirmed?.confirmationIndex).toBe(crows.length);
   });
 
-  it('смежные белые свечи подтверждаются закрытием выше их максимумов', () => {
+  it('смежные белые свечи завершены собственной последней свечой', () => {
     const sideBySide = [
       ...rally(),
       c(100, 105, 99.5, 104.5),
       c(106, 112, 105.5, 111.5),
       c(106, 112.2, 105.6, 111.7),
     ];
-    const pending = detectPatterns(sideBySide, 'D', STOCKS)
+    const result = detectPatterns(sideBySide, 'D', STOCKS)
       .find((p) => p.name.startsWith('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ'));
-    expect(pending?.status).toBe('pending');
-    const confirmed = detectPatterns(
-      [...sideBySide, c(111.8, 113, 111, 112.8)], 'D', STOCKS,
-    ).find((p) => p.name.startsWith('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ'));
-    expect(confirmed?.status).toBe('confirmed');
+    expect(result?.status).toBe('confirmed');
+    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.confirmationIndex).toBe(sideBySide.length - 1);
   });
 });
 
@@ -225,20 +244,17 @@ describe('Ценовое подтверждение стрелок развор�
     c(105.5, 110, 105, 109.5),
   ];
 
-  it('завершённое бычье поглощение не даёт стрелку, пока падение продолжается', () => {
+  it('завершённое бычье поглощение подтверждено собственной второй свечой', () => {
     const result = detectPatterns(
-      [...engulfing, c(109, 109.8, 106, 107)],
-      'D',
-      STOCKS,
+      [...engulfing, c(109, 109.8, 106, 107)], 'D', STOCKS,
     ).find((p) => p.name.startsWith('БЫЧЬЕ ПОГЛОЩЕНИЕ'));
 
-    // Книжная формация распознана и завершена, но последующего закрытия выше
-    // patternHigh нет: в списке модель остаётся, на графике стрелки нет.
     expect(result?.confirmed).toBe(true);
-    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.confirmationIndex).toBe(engulfing.length - 1);
   });
 
-  it('стрелка разрешена после закрытия выше границы бычьей формации', () => {
+  it('последующее закрытие не меняет время завершения бычьей формации', () => {
     const result = detectPatterns(
       [...engulfing, c(109.5, 111, 109, 110.5)],
       'D',
@@ -251,58 +267,93 @@ describe('Ценовое подтверждение стрелок развор�
 });
 
 describe('Контекстные стрелки дожи', () => {
-  it('дожи после роста даёт красную стрелку после закрытия ниже минимума', () => {
+  it('дожи после роста даёт медвежье предупреждение на собственной свече', () => {
     const result = detectPatterns([
       ...rally(),
       c(93, 94, 92.4, 93),
-      c(92.8, 93.8, 91.5, 92),
     ], 'D', STOCKS).find((p) => p.name === 'ДОДЖИ');
 
     expect(result?.type).toBe('нейтральный');
     expect(result?.confirmed).toBe(true);
     expect(result?.priceConfirmed).toBe(true);
     expect(result?.priceDirection).toBe('bearish');
+    expect(result?.confirmationIndex).toBe(rally().length);
   });
 
-  it('одиночный дожи после снижения не даёт бычью стрелку одним пробоем максимума', () => {
-    const history = decline();
-    expect(PatternDetector.getDojiContextDirection(history)).toBeNull();
-
-    // Глава 8: в основании дожи требует более сильного подтверждения от других
-    // технических индикаторов. Закрытия выше максимума самого дожи недостаточно.
-    const result = detectPatterns([
-      ...history,
-      c(107, 107.3, 106.4, 107),
-      c(107.1, 108.2, 106.6, 108),
-    ], 'D', STOCKS).find((p) => p.name === 'ДОДЖИ');
-
-    expect(result).toBeUndefined();
-  });
-
-  it('дожи в боковике не получает направленную стрелку даже после пробоя', () => {
-    const sideways = Array.from({ length: 8 }, () => c(99.95, 100.3, 99.7, 100.05));
-    const result = detectPatterns([
-      ...sideways,
-      c(100, 100.6, 99.6, 100),
-      c(100.1, 100.4, 99.4, 99.8),
-    ], 'D', STOCKS).find((p) => p.name === 'ДОДЖИ');
-
-    expect(result).toBeUndefined();
-  });
-
-  it('дожи на вершине без выхода закрытия за диапазон остаётся без стрелки', () => {
+  it('дожи на вершине не требует последующего закрытия ниже своего минимума', () => {
     const result = detectPatterns([
       ...rally(),
       c(93, 94, 92.4, 93),
       c(93.1, 93.7, 92.6, 93.2),
     ], 'D', STOCKS).find((p) => p.name === 'ДОДЖИ');
 
-    expect(result).toBeUndefined();
+    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.priceDirection).toBe('bearish');
+  });
+
+  it('частые дожи остаются наблюдениями без направленной стрелки', () => {
+    const history = rally();
+    history[1] = c(history[1].close, history[1].close + 0.5, history[1].close - 0.5, history[1].close);
+    history[3] = c(history[3].close, history[3].close + 0.5, history[3].close - 0.5, history[3].close);
+    const candles = [...history, c(93, 94, 92.4, 93)];
+    const result = detectPatterns(candles, '5m', STOCKS)
+      .find(p => p.candleIndex === candles.length - 1 && p.name === 'ДОДЖИ');
+    expect(result).toBeDefined();
+    expect(result?.confirmed).toBe(true);
+    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceDirection).toBeUndefined();
+  });
+
+  it('одиночный дожи после снижения остаётся в списке без бычьей стрелки', () => {
+    const history = decline();
+    expect(PatternDetector.getDojiContextDirection(history)).toBeNull();
+
+    const result = detectPatterns([
+      ...history,
+      c(107, 107.3, 106.4, 107),
+      c(107.1, 108.2, 106.6, 108),
+    ], 'D', STOCKS).find((p) => isDojiPatternName(p.name));
+
+    expect(result).toBeDefined();
+    expect(result?.type).toBe('нейтральный');
+    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceDirection).toBeUndefined();
+  });
+
+  it('дожи в боковике сохраняется в списке без направленной стрелки', () => {
+    const sideways = Array.from({ length: 8 }, () => c(99.95, 100.3, 99.7, 100.05));
+    const result = detectPatterns([
+      ...sideways,
+      c(100, 100.6, 99.6, 100),
+      c(100.1, 100.4, 99.4, 99.8),
+    ], 'D', STOCKS).find((p) => isDojiPatternName(p.name));
+
+    expect(result).toBeDefined();
+    expect(result?.type).toBe('нейтральный');
+    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceDirection).toBeUndefined();
   });
 });
 
-// P2-1f: «Отбитое наступление» — только канонический признак убывающих тел (гл. 7 ЯС).
-describe('P2-1f: отбитое наступление — убывающие тела (канон ЯС гл. 7)', () => {
+describe('Пинцет через несколько сессий', () => {
+  it('сканер сохраняет повторный экстремум и фактические границы формации', () => {
+    const candles = [
+      ...rally(25, 50, 2),
+      c(100, 110, 99, 105),
+      c(105, 106, 100, 101),
+      c(101, 110, 100.5, 106),
+    ];
+    const result = scanPatternCandidates(candles)
+      .find(p => p.name.startsWith('ПИНЦЕТ (ВЕРХ)') && p.patternEndIdx === candles.length - 1);
+    expect(result).toBeDefined();
+    expect(result?.patternStartIdx).toBe(candles.length - 3);
+    expect(result?.formationSize).toBe(3);
+    expect(result?.patternHigh).toBe(110);
+  });
+});
+
+// ЯС гл. 7: «отбитое наступление» — убывающие тела ЛИБО длинные верхние тени.
+describe('Отбитое наступление — оба книжных варианта ослабления', () => {
   // Три белых с последовательно убывающими телами поверх роста.
   const shrinkingBodies = [
     ...rally(),
@@ -317,16 +368,26 @@ describe('P2-1f: отбитое наступление — убывающие т
     expect(d.name).toBe('ОТБИТОЕ НАСТУПЛЕНИЕ');
   });
 
-  it('НЕ срабатывает, если тела не убывают, даже при длинных верхних тенях', () => {
-    // Старая эвристика (тени > 30% диапазона) давала ложное срабатывание.
+  it('срабатывает при длинных верхних тенях у двух последних свечей', () => {
     const growingWithWicks = [
       ...rally(),
-      c(93, 99, 92.5, 97), // тело 4, верхняя тень 2 (≈29%)
-      c(97, 103, 96.5, 101), // тело 4, верхняя тень 2
-      c(101, 108, 100.5, 106), // тело 5, верхняя тень 2 (>30% диапазона)
+      c(93, 99, 92.5, 97),
+      c(97, 103, 96.5, 101),
+      c(101, 109, 100.5, 106),
     ];
     const d = PatternDetector.isAdvanceBlock(growingWithWicks);
-    expect(d.found).toBe(false);
+    expect(d.found).toBe(true);
+    expect(d.name).toBe('ОТБИТОЕ НАСТУПЛЕНИЕ');
+  });
+
+  it('не срабатывает без убывания тел и без длинных верхних теней', () => {
+    const strongBodies = [
+      ...rally(),
+      c(93, 98, 92.5, 97.5),
+      c(97.6, 103, 97, 102.5),
+      c(102.6, 108, 102, 107.5),
+    ];
+    expect(PatternDetector.isAdvanceBlock(strongBodies).found).toBe(false);
   });
 
   it('не срабатывает без предшествующего роста', () => {
@@ -427,9 +488,8 @@ describe('P2-6: три белых солдата — допустима база
   });
 });
 
-// P2-7: «Отбитое наступление» — усиление канонического признака убывающих тел
-// (гл. 7 ЯС): заметность сокращения тел относительно предыстории.
-describe('P2-7: advance block — убывание тел должно быть заметным (усиление канона гл. 7)', () => {
+// Последовательного уменьшения тел достаточно; дополнительного порога 40% нет.
+describe('Advance block — убывание тел без дополнительного порога', () => {
   const cons = Array.from({ length: 20 }, (_, i) => {
     const open = 80 + i * 2;
     return c(open, open + 2.3, open - 0.3, open + 2);
@@ -447,7 +507,7 @@ describe('P2-7: advance block — убывание тел должно быть 
     expect(d.name).toBe('ОТБИТОЕ НАСТУПЛЕНИЕ');
   });
 
-  it('почти равные тела (шумовое микросокращение) больше не дают сигнала', () => {
+  it('последовательное сокращение тел достаточно без дополнительного порога 40%', () => {
     const marginal = [
       ...cons,
       c(118, 123.2, 117.7, 122.8), // тело 4.8
@@ -455,6 +515,6 @@ describe('P2-7: advance block — убывание тел должно быть 
       c(127.5, 131.8, 127.2, 131.4), // тело 3.9
     ];
     const d = PatternDetector.isAdvanceBlock(marginal);
-    expect(d.found).toBe(false);
+    expect(d.found).toBe(true);
   });
 });

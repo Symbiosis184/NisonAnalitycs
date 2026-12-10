@@ -172,18 +172,18 @@ function SignalCard({ signal, riskSettings }: {
             </span>
           </div>
         )}
-        {/* Класс подтверждения по Нисону (гл. 3–6): когда входить по правилу книги */}
+        {/* Отдельное книжное ценовое подтверждение не всегда означает одну свечу. */}
         {(() => {
-          const nextCandle = signal.confirmation_class === 'next_candle';
+          const needsPriceConfirmation = signal.confirmation_class === 'next_candle';
           return (
             <div
-              title={nextCandle
-                ? t('Нисон гл. 3–6: модель требует закрытия СЛЕДУЮЩЕЙ свечи в направлении сигнала — вход только после подтверждения')
-                : t('Нисон гл. 5–6: завершённая формация — её последняя свеча и есть подтверждение, отдельная следующая свеча не требуется')}
+              title={needsPriceConfirmation
+                ? t('Модель требует отдельного ценового подтверждения по её книжному правилу')
+                : t('Завершённая формация: её последняя свеча и есть подтверждение')}
             >
               <span className="text-gray-400">{t('Подтверждение')} </span>
-              <span className={nextCandle ? 'text-sky-400' : 'text-gray-300'}>
-                {nextCandle ? t('⏳ ждём след. свечу') : t('✓ внутри модели')}
+              <span className={needsPriceConfirmation ? 'text-sky-400' : 'text-gray-300'}>
+                {needsPriceConfirmation ? t('⏳ ждём цену') : t('✓ внутри модели')}
               </span>
             </div>
           );
