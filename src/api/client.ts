@@ -642,7 +642,7 @@ export class ApiClient {
       },
       trend_analysis: {
         // Реальная детекция старта тренда (движок trend_detection)
-        trendStart: detectTrendStart(closedCandles, currentPrice),
+        trendStart: detectTrendStart(closedCandles, currentPrice, patternMarket),
         bookTrend: trend,
         // Проектная бета-агрегация: текущий ТФ + до 3 старших, без переноса
         // свечной модели с одного ТФ на другой.
