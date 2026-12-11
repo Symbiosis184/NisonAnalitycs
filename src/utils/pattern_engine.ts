@@ -900,4 +900,599 @@ export class PatternDetector {
     // этого гейта на «ниже шеи» и «толчок» — проектная эвристика для рынков без
     // сессий: книга задаёт открытие только для «на шее» и без числового порога.
     // Сноска C1b (расхождение в источнике): в русском издании два разных
-    // определения «на шее» — ЯС гл. 4: «в модели „на шее
+    // определения «на шее» — ЯС гл. 4: «в модели „на шее" — чуть выше цены
+    // закрытия»; ЯС глоссарий А, «На шее»: «ценой закрытия немного выше
+    // минимумов черной свечи». Для чёрной свечи close = bodyBottom, а
+    // low ≤ close — это разные уровни. РЕШЕНИЕ ВЛАДЕЛЬЦА (максимальное
+    // соответствие книгам Нисона): оба уровня используются в книге, поэтому
+    // гейт ослаблен до нижнего из двух канонических уровней — открытие не
+    // выше close₁ + допуск (гл. 4), а привязка «НА ШЕЕ» ниже допускает и
+    // закрытие «немного выше минимумов» (глоссарий А). Это единственный
+    // вариант, при котором не отвергается ни одно из книжных определений.
+    const openTol = this.adaptiveTol([...prev.slice(-20), c1], 0.15);
+    // Гейт по открытию: «немного ниже» (гл. 4) и «резкое падение» (контратака,
+    // гл. 6). Для привязок у МИНИМУМА чёрной («ниже шеи», а также вариант
+    // глоссария А «немного выше минимумов») открытие может быть на уровне
+    // low₁ — нижняя граница гейта: не ниже low₁ − 3·openTol (проектный допуск;
+    // в книге числовых порогов нет).
+    const market = patternContext(context).market;
+    // На акциях белая свеча открывается ниже предыдущего закрытия: у модели
+    // «на шее» — лишь немного ниже, у остальных возможен более глубокий разрыв.
+    // Для крипты сохраняется проектный непрерывный диапазон вокруг close/low.
+    const openIsValid = market === 'stocks'
+      ? c2.open < c1.close && c2.open >= c1.low - 3 * openTol
+      : c2.open <= c1.close + openTol && c2.open >= c1.low - 3 * openTol;
+    if (!c2.isBullish || !openIsValid) {
+      return { found: false, name: '' };
+    }
+
+    const tol = c1.totalRange * 0.05;
+    // Малое тело белой: допуск max(0.2·body₁, 0.15·диапазона) (проектная
+    // эвристика) — книга задаёт «на шее» как закрытие у «шеи» длинной чёрной,
+    // т.е. тело белой существенно меньше тела чёрной; жёсткие доли при
+    // коротких чёрных свечах ошибочно отвергали канонические кейсы глоссария А.
+    // ИСПРАВЛЕНО (C1b): прежний допуск max(0.2·body₁, 0.15·диапазона) при
+    // коротких чёрных свечах ошибочно отвергал канонический кейс глоссария А
+    // («немного выше минимумов» — close₂ ниже close₁). Книжный критерий «на
+    // шее» — тело белой существенно МЕНЬШЕ тела чёрной; допуск 0.3·body₁ —
+    // проектная эвристика (числового порога в книге нет).
+    const smallWhite = c2.body <= c1.body * 0.3;
+    // ИСПРАВЛЕНО P0-2 (гл. 4 ЯС, «Другие модели разворота»): привязки «ниже
+    // шеи» и «на шее» были перепутаны местами. По книге «ниже шеи» — белая
+    // свеча закрывается ВБЛИЗИ МИНИМУМА предыдущего дня; «на шее» — ЧУТЬ
+    // ВЫШЕ ЦЕНЫ ЗАКРЫТИЯ предыдущего дня. Проверка идёт от более низкого
+    // уровня (минимум) к более высокому (закрытие), чтобы закрытие у самого
+    // минимума не классифицировалось как «на шее».
+    if (smallWhite && Math.abs(c2.close - c1.low) <= tol) {
+      return { found: true, name: 'НИЖЕ ШЕИ' };
+    }
+    // Гл. 4: «чуть выше цены закрытия» — верхняя граница окна close₁ + 2·tol,
+    // но не выше середины ТЕЛА чёрной (bodyMid₁ = (open₁+close₁)/2): по книге
+    // «толчок» — закрытие белой ВНУТРИ тела чёрной ниже его середины; тело
+    // делится пополам именно серединой тела, а не ценой закрытия (у чёрной
+    // close = bodyBottom). Верхняя граница НЕ привязана к low₁: при длинных
+    // чёрных свечах с большой нижней тенью low₁ лежит глубоко под close₁ и
+    // min(close₁+2·tol, ...) всегда определяет границу (случай гэпа вниз
+    // покрыт lowerBound). Нижняя граница low₁ − 2·tol реализует второе книжное
+    // определение — глоссарий А: «ценой закрытия немного выше минимумов черной
+    // свечи» (для чёрной свечи close = bodyBottom, а low ≤ close — разные
+    // уровни; РЕШЕНИЕ ВЛАДЕЛЬЦА: принимаются оба определения). Числовые допуски
+    // (2·tol) — проектные: книга числовых порогов не задаёт. Закрытие точно
+    // ВБЛИЗИ low₁ (±tol) уже покрыто веткой «НИЖЕ ШЕИ», дубликата между ветками
+    // не возникает.
+    const onNeck = smallWhite && c2.close >= c1.low - 2 * tol &&
+      c2.close <= Math.min(c1.close + 2 * tol, c1.bodyMid);
+    // У толчка белое тело не обязано быть малым, но закрытие не выше середины.
+    const thrust = c1.close < c2.close && c2.close < c1.bodyMid;
+    // Порядок проверок зафиксирован: зона ТОЛЧКА по книге — close₂ ∈ (close₁,
+    // bodyMid₁), т.е. ВЫШЕ цены закрытия чёрной; привязка «НА ШЕЕ» по глоссарию
+    // А («немного выше минимумов чёрной свечи») даёт close₂ НИЖЕ close₁ — там
+    // толчок невозможен по определению. Поэтому сначала проверяется расширенное
+    // окно «на шее» (гл. 4 + глоссарий А): при малом теле белой она имеет
+    // приоритет над толчком в пересечении (close₁, close₁+2·tol] (толчок
+    // отличается от «на шее» только размером тела). Затем — явный толчок
+    // (крупное тело) и остаточный случай толчка с малым телом вне окна шеи.
+    if (onNeck) {
+      return { found: true, name: 'НА ШЕЕ' };
+    }
+    if (thrust) {
+      return { found: true, name: 'ТОЛЧОК' };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isDoubleThrustingBull(candles: Candle[]): PatternDetection {
+    if (candles.length < 4) return { found: false, name: '' };
+    // P2-6 (ЯС гл. 4 «Двойной толчок»: «двойной толчок вниз» — бычий разворот
+    // после спада): разворотная модель основания — требует предшествующего спада.
+    if (!this.precededByDecline(candles.slice(0, -4))) return { found: false, name: '' };
+    for (let i = 0; i < 2; i++) {
+      const a = candles[candles.length - 4 + i * 2];
+      const b = candles[candles.length - 3 + i * 2];
+      if (!(a.isBearish && b.isBullish && a.bodyBottom < b.close && b.close < a.bodyMid)) {
+        return { found: false, name: '' };
+      }
+    }
+    return { found: true, name: 'ДВОЙНОЙ ТОЛЧОК (БЫЧИЙ)' };
+  }
+
+  // ─── гл. 6–7 ЯС: МНОГОСВЕЧНЫЕ ФОРМАЦИИ ───────────────────────────────
+
+  static isTowerTop(candles: Candle[]): PatternDetection {
+    return this.isTowerFormation(candles, true);
+  }
+
+  static isTowerBottom(candles: Candle[]): PatternDetection {
+    return this.isTowerFormation(candles, false);
+  }
+
+  /** Длинная свеча(и) → переменная консолидация → длинная свеча(и) другого цвета. */
+  private static isTowerFormation(candles: Candle[], top: boolean): PatternDetection {
+    const n = candles.length;
+    if (n < 4) return { found: false, name: '' };
+    const end = n - 1;
+    const longAt = (index: number, bullish: boolean) => {
+      const candle = candles[index];
+      return candle.isBullish === bullish &&
+        (candle.isLongCandle || this.isLongRelative(candle, this.relWindow(candles, index)));
+    };
+    if (!longAt(end, !top)) return { found: false, name: '' };
+
+    let rightStart = end;
+    while (rightStart > 0 && end - rightStart < 2 && longAt(rightStart - 1, !top)) {
+      rightStart--;
+    }
+    const rightLeg = candles.slice(rightStart, end + 1);
+
+    for (let leftEnd = rightStart - 2; leftEnd >= Math.max(0, rightStart - 12); leftEnd--) {
+      if (!longAt(leftEnd, top)) continue;
+      const consolidation = candles.slice(leftEnd + 1, rightStart);
+      if (consolidation.length === 0) continue;
+      const bodyLimit = Math.max(candles[leftEnd].body, candles[end].body) * 0.6;
+      if (consolidation.some((c) => c.body > bodyLimit)) continue;
+
+      const crossed = top
+        ? Math.min(...rightLeg.map((c) => c.close)) < Math.min(...consolidation.map((c) => c.low))
+        : Math.max(...rightLeg.map((c) => c.close)) > Math.max(...consolidation.map((c) => c.high));
+      if (!crossed) continue;
+
+      let leftStart = leftEnd;
+      while (leftStart > 0 && leftEnd - leftStart < 2 && longAt(leftStart - 1, top)) {
+        leftStart--;
+      }
+      const prior = candles.slice(0, leftStart);
+      if (top ? !this.precededByRally(prior) : !this.precededByDecline(prior)) continue;
+      return {
+        found: true,
+        name: top ? 'БАШЕННАЯ ВЕРШИНА' : 'БАШЕННОЕ ДНО',
+        formationSize: n - leftStart,
+      };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isThreeMountains(candles: Candle[]): PatternDetection {
+    if (candles.length < 12) return { found: false, name: '' };
+    const offset = Math.max(0, candles.length - 40);
+    const seg = candles.slice(offset);
+    const peaks = findSwings(seg, seg.length, 2).filter((s) => s.type === 'high').slice(-3);
+    if (peaks.length < 3) return { found: false, name: '' };
+    const top = Math.max(...peaks.map((p) => p.level));
+    const alignTol = Math.max(top * 0.001,
+      (seg.reduce((a, c) => a + c.totalRange, 0) / seg.length) * 0.3);
+    if (!peaks.every((p) => Math.abs(p.level - top) <= alignTol)) return { found: false, name: '' };
+
+    const last = candles[candles.length - 1];
+    const previous = candles[candles.length - 2];
+    const lastIndex = candles.length - 1;
+    const thirdPeakIndex = offset + peaks[2].index;
+    // Последняя гора сама по себе не завершает модель: нужна отдельная
+    // медвежья свеча после неё. Закрытие ниже предыдущего минимума —
+    // воспроизводимая проектная формализация этого подтверждения.
+    if (lastIndex <= thirdPeakIndex || !last.isBearish || last.close >= previous.low) {
+      return { found: false, name: '' };
+    }
+    return {
+      found: true,
+      name: 'ТРИ ГОРЫ (ВЕРШИНА)',
+      formationSize: lastIndex - (offset + peaks[0].index) + 1,
+    };
+  }
+
+  static isThreeRivers(candles: Candle[]): PatternDetection {
+    if (candles.length < 12) return { found: false, name: '' };
+    const offset = Math.max(0, candles.length - 40);
+    const seg = candles.slice(offset);
+    const troughs = findSwings(seg, seg.length, 2).filter((s) => s.type === 'low').slice(-3);
+    if (troughs.length < 3) return { found: false, name: '' };
+    const bottom = Math.min(...troughs.map((t) => t.level));
+    const alignTol = Math.max(bottom * 0.001,
+      (seg.reduce((a, c) => a + c.totalRange, 0) / seg.length) * 0.3);
+    if (!troughs.every((t) => Math.abs(t.level - bottom) <= alignTol)) return { found: false, name: '' };
+
+    const firstIndex = offset + troughs[0].index;
+    const thirdIndex = offset + troughs[2].index;
+    const lastIndex = candles.length - 1;
+    if (lastIndex <= thirdIndex) return { found: false, name: '' };
+    const intermediateTop = Math.max(...candles.slice(firstIndex + 1, thirdIndex).map((c) => c.high));
+    const last = candles[lastIndex];
+    // Бычье подтверждение появляется только при выходе выше обоих
+    // промежуточных пиков, а не при любом росте относительно вчерашнего close.
+    if (!last.isBullish || last.close <= intermediateTop) return { found: false, name: '' };
+    return {
+      found: true,
+      name: 'ТРИ РЕКИ (ОСНОВАНИЕ)',
+      formationSize: lastIndex - firstIndex + 1,
+    };
+  }
+
+  /**
+   * ИСПРАВЛЕНО (гл. 7 ЯС): объём — усилитель, не обязательное условие.
+   * «Значимость моделей „три ступени" ПОВЫШАЕТСЯ, если объём выше».
+   */
+  static isRisingThree(candles: Candle[]): PatternDetection {
+    // ЯС гл. 7: идеальны три малые свечи, но допускаются две и больше трёх.
+    // Перебор от более длинной паузы сохраняет фактические границы формации.
+    for (let smallCount = candles.length - 2; smallCount >= 2; smallCount--) {
+      const size = smallCount + 2;
+      const firstIndex = candles.length - size;
+      const f = candles[firstIndex];
+      const small = candles.slice(firstIndex + 1, -1);
+      const l = candles[candles.length - 1];
+      const winRT = this.relWindow(candles, firstIndex);
+      const winRL = this.relWindow(candles, candles.length - 1);
+      if (!(f.isBullish && (this.isLongRelative(f, winRT) || f.isLongCandle) &&
+            l.isBullish && (this.isLongRelative(l, winRL) || l.isLongCandle))) continue;
+      if (l.close <= f.close) continue;
+      // Вся пауза, включая тени, остаётся внутри диапазона первой свечи.
+      if (small.some(s => s.high > f.high || s.low < f.low || s.body > f.body * 0.5)) continue;
+      // Проектный допуск дрейфа сохранён из канонического детектора.
+      if (small[small.length - 1].close > small[0].close * 1.02) continue;
+      // Контекст включает импульсную свечу f: на короткой предыстории она
+      // сама задаёт направление, но не подменяет книжный предшествующий рост.
+      if (!this.precededByRally(candles.slice(0, firstIndex + 1))) continue;
+
+      let name = 'ВОСХОДЯЩИЕ ТРИ МЕТОДА';
+      if (VolumeAnalyzer.isHighVolume(l, candles.slice(0, -1), 1.3)) name += ' (ОБЪЁМ)';
+      return { found: true, name, formationSize: size };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isFallingThree(candles: Candle[]): PatternDetection {
+    for (let smallCount = candles.length - 2; smallCount >= 2; smallCount--) {
+      const size = smallCount + 2;
+      const firstIndex = candles.length - size;
+      const f = candles[firstIndex];
+      const small = candles.slice(firstIndex + 1, -1);
+      const l = candles[candles.length - 1];
+      const winFT = this.relWindow(candles, firstIndex);
+      const winFL = this.relWindow(candles, candles.length - 1);
+      if (!(f.isBearish && (this.isLongRelative(f, winFT) || f.isLongCandle) &&
+            l.isBearish && (this.isLongRelative(l, winFL) || l.isLongCandle))) continue;
+      if (l.close >= f.close) continue;
+      if (small.some(s => s.high > f.high || s.low < f.low || s.body > f.body * 0.5)) continue;
+      if (small[small.length - 1].close < small[0].close * 0.98) continue;
+      if (!this.precededByDecline(candles.slice(0, firstIndex + 1)) && !this.declineWithinFormation(f, l)) {
+        continue;
+      }
+
+      let name = 'НИСХОДЯЩИЕ ТРИ МЕТОДА';
+      if (VolumeAnalyzer.isHighVolume(l, candles.slice(0, -1), 1.3)) name += ' (ОБЪЁМ)';
+      return { found: true, name, formationSize: size };
+    }
+    return { found: false, name: '' };
+  }
+
+  /**
+   * ИСПРАВЛЕНО (гл. 6 ЯС): малые свечи — в пределах ДИАПАЗОНА первой свечи,
+   * первая малая может быть выше тела (гэп вверх по глоссарию).
+   */
+  static isMatHold(candles: Candle[]): PatternDetection {
+    // В книге допускаются две, три или четыре маленькие ЧЁРНЫЕ свечи.
+    for (const smallCount of [4, 3, 2]) {
+      const size = smallCount + 2;
+      if (candles.length < size) continue;
+      const c0 = candles[candles.length - size];
+      const small = candles.slice(candles.length - size + 1, candles.length - 1);
+      const last = candles[candles.length - 1];
+      // P2-1 (гл. «Построение свечей» ЯС): относительная длина тела первой и
+      // последней свечи (OR с абсолютной мерой — проектная эвристика).
+      const winMH0 = this.relWindow(candles, candles.length - size);
+      const winMHL = this.relWindow(candles, candles.length - 1);
+      if (!(c0.isBullish && (this.isLongRelative(c0, winMH0) || c0.isLongCandle))) continue;
+      if (!small.every(s => s.isBearish && s.body <= c0.body * 0.5)) continue;
+      if (small.some(s => s.high > c0.high || s.low < c0.low)) continue;
+      const opensAboveLastSmall = last.open > small[small.length - 1].high;
+      const closesAbovePause = last.close > Math.max(...small.map(s => s.high));
+      // ЯС гл. 6: достаточно гэпового открытия выше верхней тени последней
+      // чёрной ЛИБО закрытия выше максимума паузы; оба условия не обязательны.
+      if (!(last.isBullish &&
+        ((this.isLongRelative(last, winMHL) || last.isLongCandle) || opensAboveLastSmall) &&
+        (opensAboveLastSmall || closesAbovePause))) continue;
+      if (!this.precededByRally(candles.slice(0, -size))) continue;
+      let name = 'УДЕРЖАНИЕ НА ТАТАМИ';
+      if (small[0].bodyBottom > c0.bodyTop) name += ' (ГЭП ВВЕРХ)';
+      return { found: true, name, formationSize: size };
+    }
+    return { found: false, name: '' };
+  }
+
+  /**
+   * P2-1e: «Лестничное дно» — ВСПОМОГАТЕЛЬНАЯ модель; источник — сторонние
+   * справочники свечных моделей, у Нисона не описана (в ЯС и ЗГ такой модели
+   * нет; прежняя ссылка «гл. 6 ЯС» была необоснованной). Геометрия и контекст —
+   * проектная формализация: три чёрные свечи с последовательно снижающимися
+   * закрытиями («ступени вниз»), затем четвёртая свеча НЕ закрывается ниже
+   * третьей (падение остановлено), и пятая — длинная белая свеча, чьё закрытие
+   * превышает максимум четвёртой.
+   */
+  static isLadderBottom(candles: Candle[]): PatternDetection {
+    if (candles.length < 5) return { found: false, name: '' };
+    // P2-6: разворотная модель основания — требует предшествующего спада.
+    // Формация состоит из 5 свечей, поэтому в контекст входят и три снижающиеся
+    // чёрные «ступени» самой лестницы: при короткой предыстории (prev.length < 4)
+    // fallback проверяет, что формация начинается от локального дна.
+    if (!this.precededByDeclineOrFormation(candles.slice(0, -2), 'down')) return { found: false, name: '' };
+    const [c1, c2, c3, c4, c5] = candles.slice(-5);
+    if (!([c1, c2, c3].every(c => c.isBearish))) return { found: false, name: '' };
+    if (!(c2.close < c1.close && c3.close < c2.close)) return { found: false, name: '' };
+    // «Ступень» останавливается: четвёртая свеча не закрывается ниже третьей.
+    if (!(c4.close >= c3.close)) return { found: false, name: '' };
+    // Разворот: длинная белая свеча над максимумом четвёртой.
+    // B3: Math.max(c4.high, c5.open) избыточен — c5.isBullish уже даёт
+    // close > open, поэтому достаточно сравнения с c4.high (поведение не меняется).
+    // P2-1 (проектная формализация относительной длины тела; ЯС гл. «Построение свечей»):
+    // относительная длина тела разворота.
+    if (!(c5.isBullish && (this.isLongRelative(c5, this.relWindow(candles, candles.length - 1)) || c5.isLongCandle))) return { found: false, name: '' };
+    if (!(c5.close > c4.high)) return { found: false, name: '' };
+    return { found: true, name: 'ЛЕСТНИЧНОЕ ДНО', formationSize: 5 };
+  }
+
+  /** Две вороны: книжные гэпы на акциях и непрерывный аналог на крипте. */
+  static isTwoCrows(candles: Candle[], context?: PatternContext): PatternDetection {
+    const market = patternContext(context).market;
+    if (candles.length < 3) return { found: false, name: '' };
+    const c1 = candles[candles.length - 3];
+    const c2 = candles[candles.length - 2];
+    const c3 = candles[candles.length - 1];
+
+    if (!(c1.isBullish && (this.isLongRelative(c1, this.relWindow(candles, candles.length - 3)) || c1.isLongCandle))) return { found: false, name: '' };
+    if (!(c2.isBearish && c3.isBearish)) return { found: false, name: '' };
+    const stockGeometry = c2.open > c1.close && c2.close > c1.close &&
+      c3.open > c2.open && c3.close < c2.close && c3.close > c1.close;
+    const cryptoGeometry = c2.open >= c1.close && c2.close > c1.bodyMid &&
+      c3.open <= c2.open && c3.open >= c2.close &&
+      c3.close < c2.close && c3.close > c1.bodyMid;
+    if (!(market === 'stocks' ? stockGeometry : cryptoGeometry)) return { found: false, name: '' };
+    if (!this.precededByRally(candles.slice(0, -3))) return { found: false, name: '' };
+
+    let name = 'ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ';
+    if (ZoneVoter.isNearResistance(c3.close, candles.slice(0, -3), 0.015, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))) name += ' (У СОПРОТИВЛЕНИЯ)';
+    return { found: true, name };
+  }
+
+  static isAbandonedBaby(candles: Candle[], context?: PatternContext): PatternDetection {
+    const market = patternContext(context).market;
+    if (candles.length < 3) return { found: false, name: '' };
+    const c1 = candles[candles.length - 3];
+    const c2 = candles[candles.length - 2];
+    const c3 = candles[candles.length - 1];
+    if (!c2.isDoji) return { found: false, name: '' };
+
+    const stockBottom = c2.high < c1.low && c3.low > c2.high;
+    const stockTop = c2.low > c1.high && c3.high < c2.low;
+    // Без разрывов дожи должна обновить экстремум, а третья свеча —
+    // перекрыть весь диапазон дожи противоположным закрытием.
+    const cryptoBottom = c2.low <= c1.low && c3.close > c2.high;
+    const cryptoTop = c2.high >= c1.high && c3.close < c2.low;
+    if (c1.isBearish && c3.isBullish && (market === 'stocks' ? stockBottom : cryptoBottom)) {
+      return { found: true, name: 'ПОКИНУТЫЙ МЛАДЕНЕЦ (НИЗ)' };
+    }
+    if (c1.isBullish && c3.isBearish && (market === 'stocks' ? stockTop : cryptoTop)) {
+      return { found: true, name: 'ПОКИНУТЫЙ МЛАДЕНЕЦ (ВЕРХ)' };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isTasuki(candles: Candle[], context?: PatternContext): PatternDetection {
+    const market = patternContext(context).market;
+    if (candles.length < 3) return { found: false, name: '' };
+    const c1 = candles[candles.length - 3];
+    const c2 = candles[candles.length - 2];
+    const c3 = candles[candles.length - 1];
+    const similarBodies = Math.abs(c2.body - c3.body) <= Math.max(c2.body, c3.body) * 0.3;
+    const opensInsideSecond = c3.open >= c2.bodyBottom && c3.open <= c2.bodyTop;
+    if (!similarBodies || !opensInsideSecond) return { found: false, name: '' };
+
+    const stockUp = c2.low > c1.high && c3.close >= c1.high && c3.close < c2.low;
+    const stockDown = c2.high < c1.low && c3.close > c2.high && c3.close <= c1.low;
+    // На крипте окно заменяется продолжением close, а третья свеча
+    // возвращается в пределы движения, не закрывая его полностью.
+    const cryptoUp = c2.close > c1.close && c3.close < c2.close && c3.close > c1.close;
+    const cryptoDown = c2.close < c1.close && c3.close > c2.close && c3.close < c1.close;
+    if (c1.isBullish && c2.isBullish && c3.isBearish &&
+      (market === 'stocks' ? stockUp : cryptoUp) &&
+      this.precededByRally(candles.slice(0, -3))) {
+      return { found: true, name: 'ТАСУКИ ВОСХОДЯЩЕГО ГЭПА' };
+    }
+    if (c1.isBearish && c2.isBearish && c3.isBullish &&
+      (market === 'stocks' ? stockDown : cryptoDown) &&
+      this.precededByDecline(candles.slice(0, -3))) {
+      return { found: true, name: 'ТАСУКИ НИСХОДЯЩЕГО ГЭПА' };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isGappingSideBySide(candles: Candle[], context?: PatternContext): PatternDetection {
+    const market = patternContext(context).market;
+    if (candles.length < 3) return { found: false, name: '' };
+    const c0 = candles[candles.length - 3];
+    const c1 = candles[candles.length - 2];
+    const c2 = candles[candles.length - 1];
+    if (!c1.isBullish || !c2.isBullish) return { found: false, name: '' };
+    const similarBodies = Math.abs(c1.body - c2.body) <= Math.max(c1.body, c2.body) * 0.3;
+    const continuousTol = this.adaptiveTol([c0, c1], 0.15);
+    const stockPair = Math.abs(c1.open - c2.open) / c1.open <= 0.005;
+    const cryptoPair = Math.abs(c2.open - c1.close) <= continuousTol;
+    if (!similarBodies || !(market === 'stocks' ? stockPair : cryptoPair)) {
+      return { found: false, name: '' };
+    }
+
+    const stockUp = c1.low > c0.high;
+    const stockDown = c1.high < c0.low;
+    const cryptoUp = c1.close > c0.close && c2.close > c1.close;
+    const cryptoDown = c1.close < c0.close;
+    if (c0.isBullish && (market === 'stocks' ? stockUp : cryptoUp) &&
+      this.precededByRally(candles.slice(0, -3))) {
+      return { found: true, name: 'ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ' };
+    }
+    if (c0.isBearish && (market === 'stocks' ? stockDown : cryptoDown) &&
+      this.precededByDecline(candles.slice(0, -3))) {
+      return { found: true, name: 'ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)' };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isGappingPlay(candles: Candle[], context?: PatternContext): PatternDetection {
+    const market = patternContext(context).market;
+    const last = candles[candles.length - 1];
+    if (!last) return { found: false, name: '' };
+
+    // Нисон допускает несколько свечей консолидации, а не фиксированные пять.
+    for (let count = 8; count >= 2; count--) {
+      const size = count + 1;
+      if (candles.length < size + 4) continue;
+      const consStart = candles.length - size;
+      const cons = candles.slice(consStart, -1);
+      if (!cons.every((c) => c.totalRange > 0 && c.body <= c.totalRange * 0.3)) continue;
+      const consTop = Math.max(...cons.map((c) => c.high));
+      const consBot = Math.min(...cons.map((c) => c.low));
+      const prior = candles.slice(0, consStart);
+      const impulse = prior.slice(-2);
+      const avgRange = impulse.reduce((sum, c) => sum + c.totalRange, 0) / impulse.length;
+      const move = impulse[impulse.length - 1].close - impulse[0].open;
+      const sharpEnough = Math.abs(move) >= Math.max(avgRange * 1.5, consTop - consBot);
+      // На крипте вместо разрыва всего диапазона достаточно закрытия
+      // за границей консолидации: это непрерывный аналог того же пробоя.
+      const breaksUp = market === 'stocks' ? last.low > consTop : last.close > consTop;
+      const breaksDown = market === 'stocks' ? last.high < consBot : last.close < consBot;
+
+      if (last.isBullish && breaksUp && move > 0 && sharpEnough &&
+        this.precededByRally(prior)) {
+        return { found: true, name: 'ГЭП НА МАКСИМУМАХ', formationSize: size };
+      }
+      if (last.isBearish && breaksDown && move < 0 && sharpEnough &&
+        this.precededByDecline(prior)) {
+        return { found: true, name: 'ГЭП НА МИНИМУМАХ', formationSize: size };
+      }
+    }
+    return { found: false, name: '' };
+  }
+
+  static isConsolidationBreakout(candles: Candle[]): PatternDetection {
+    if (candles.length < 7) return { found: false, name: '' };
+    const last = candles[candles.length - 1];
+    const cons = candles.slice(-5, -1);
+    const small = cons.filter(c => c.body <= c.totalRange * 0.5).length;
+    if (small < 3) return { found: false, name: '' };
+    const top = Math.max(...cons.map(c => c.high));
+    const bot = Math.min(...cons.map(c => c.low));
+    const avg = VolumeAnalyzer.getAverageVolume(candles.slice(0, -1));
+    const volOk = avg > 0 && last.volume > avg * 1.3;
+    // P2-1g (гл. «Построение свечей» ЯС): длинное тело — относительное, по меридиане
+    // предшествующих тел; абсолютная доля собственного диапазона недостаточна.
+    const winCB = this.relWindow(candles, candles.length - 1);
+    const longBody = this.isLongRelative(last, winCB) || last.isLongCandle;
+
+    if (last.isBullish && longBody && last.close > top && volOk) {
+      return { found: true, name: 'ПРОРЫВ КОНСОЛИДАЦИИ (БЫЧИЙ)' };
+    }
+    if (last.isBearish && longBody && last.close < bot && volOk) {
+      return { found: true, name: 'ПРОРЫВ КОНСОЛИДАЦИИ (МЕДВЕЖИЙ)' };
+    }
+    return { found: false, name: '' };
+  }
+
+  /**
+   * ИСПРАВЛЕНО (глоссарий ЯС): ключевой разворот — закрытие выше/ниже
+   * предыдущей ЦЕНЫ ЗАКРЫТИЯ, а не максимума/минимума.
+   */
+  static isKeyReversal(candles: Candle[]): PatternDetection {
+    if (candles.length < 21) return { found: false, name: '' };
+    const n = candles.length;
+    const last = candles[n - 1];
+    const prev = candles[n - 2];
+    const seg = candles.slice(-21, -1);
+    const lo = Math.min(...seg.map(c => c.low));
+    const hi = Math.max(...seg.map(c => c.high));
+    const avg = VolumeAnalyzer.getAverageVolume(candles.slice(0, -1));
+
+    // P2-1 (гл. «Построение свечей» ЯС): длинное тело — относительно предшествующих.
+    // P2-7 (гл. «Объём и открытый интерес» ЯС): объём УСИЛИВАЕТ сигнал, а не является
+    // обязательным условием — переведён из жёсткого гейта в метку «(ОБЪЁМ)» ниже.
+    const winKR = this.relWindow(candles, n - 1);
+    if (!this.isLongRelative(last, winKR)) return { found: false, name: '' };
+
+    let name = '';
+    if (last.isBullish && last.low < lo && last.close > prev.close && this.precededByDecline(seg)) {
+      name = 'КЛЮЧЕВОЙ РАЗВОРОТ (БЫЧИЙ)';
+    } else if (last.isBearish && last.high > hi && last.close < prev.close && this.precededByRally(seg)) {
+      name = 'КЛЮЧЕВОЙ РАЗВОРОТ (МЕДВЕЖИЙ)';
+    }
+    if (!name) return { found: false, name: '' };
+
+    if (avg > 0 && last.volume > avg * 1.3) name += ' (ОБЪЁМ)';
+
+    if (last.isBullish && last.close > prev.high) name += ' (ВНЕШНИЙ ДЕНЬ)';
+    if (last.isBearish && last.close < prev.low) name += ' (ВНЕШНИЙ ДЕНЬ)';
+    return { found: true, name };
+  }
+
+  static isVolSpin(candle: Candle, candles: Candle[]): PatternDetection {
+    const avg = VolumeAnalyzer.getAverageVolume(candles.slice(0, -1));
+    if (!(avg > 0 && candle.volume > avg * 1.5)) return { found: false, name: '' };
+    if (candle.totalRange <= 0 || candle.body > candle.totalRange * 0.3) return { found: false, name: '' };
+    // P2-5: позиция считается по окну ПРЕДШЕСТВУЮЩИХ свечей — новый экстремум
+    // не должен автоматически давать pos=0/1 (иначе любая свеча за пределами
+    // старого диапазона «накапливается» или «распределяется»).
+    const seg = candles.slice(0, -1).slice(-20);
+    if (seg.length === 0) return { found: false, name: '' };
+    const lo = Math.min(...seg.map(c => c.low));
+    const hi = Math.max(...seg.map(c => c.high));
+    if (hi <= lo) return { found: false, name: '' };
+    const pos = (candle.close - lo) / (hi - lo);
+    if (pos <= 0.3) return { found: true, name: 'НАКОПЛЕНИЕ' };
+    if (pos >= 0.7) return { found: true, name: 'РАСПРЕДЕЛЕНИЕ' };
+    return { found: false, name: '' };
+  }
+
+  static isLevelTest(candles: Candle[], context?: PatternContext): PatternDetection {
+    if (candles.length < 30) return { found: false, name: '' };
+    const last = candles[candles.length - 1];
+    const pre = candles.slice(0, -1);
+    const mid = (last.high + last.low) / 2;
+    const closes = pre.map(c => c.close);
+    // P2-2: канон ЯС, глава «Скользящие средние» — канонические ПРОСТЫЕ средние
+    // (в т.ч. 65-дневная). EMA противоречила каноны и согласованности с zone_voter.ts
+    // («SMA, а не EMA: канон»). Guards на NaN сохранены.
+    const m20 = sma(closes, 20);
+    const m65 = sma(closes, 65);
+    const m20Val = m20.length > 0 && Number.isFinite(m20[m20.length - 1]) ? m20[m20.length - 1] : null;
+    const m65Val = m65.length > 0 && Number.isFinite(m65[m65.length - 1]) ? m65[m65.length - 1] : null;
+
+    const supHold = (m20Val !== null && last.low <= m20Val * 1.005 && last.close > m20Val) ||
+      (m65Val !== null && last.low <= m65Val * 1.005 && last.close > m65Val) ||
+      (ZoneVoter.isNearSupport(last.close, pre, 0.01, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context)) && last.close > last.open);
+    const resHold = (m20Val !== null && last.high >= m20Val * 0.995 && last.close < m20Val) ||
+      (m65Val !== null && last.high >= m65Val * 0.995 && last.close < m65Val) ||
+      (ZoneVoter.isNearResistance(last.close, pre, 0.01, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context)) && last.close < last.open);
+
+    if (supHold && (last.isBullish || last.close > mid)) return { found: true, name: 'ТЕСТ ПОДДЕРЖКИ (БЫЧИЙ)' };
+    if (resHold && (last.isBearish || last.close < mid)) return { found: true, name: 'ТЕСТ СОПРОТИВЛЕНИЯ (МЕДВЕЖИЙ)' };
+    return { found: false, name: '' };
+  }
+
+  static isTrendPullbackCandle(candles: Candle[]): PatternDetection {
+    if (candles.length < 20) return { found: false, name: '' };
+    const last = candles[candles.length - 1];
+    const pre = candles.slice(0, -1);
+    const bodyRatio = last.body / last.totalRange;
+    if (bodyRatio < 0.6) return { found: false, name: '' };
+    const pullbackWindow = pre.slice(-5);
+
+    if (last.isBullish) {
+      const pull = pullbackWindow[pullbackWindow.length - 1].close - pullbackWindow[0].close;
+      if (pull >= 0) return { found: false, name: '' };
+      if (last.close < Math.max(...pullbackWindow.map(c => c.close))) return { found: false, name: '' };
+      return { found: true, name: 'ДЛИННАЯ БЕЛАЯ НА ОТКАТЕ' };
+    }
+    if (last.isBearish) {
+      const pull = pullbackWindow[pullbackWindow.length - 1].close - pullbackWindow[0].close;
+      if (pull <= 0) return { found: false, name: '' };
+      if (last.close > Math.min(...pullbackWindow.map(c => c.close))) return { found: false, name: '' };
+      return { found: true, name: 'ДЛИННАЯ ЧЁРНАЯ НА ОТКАТЕ' };
+    }
+    return { found: false, name: '' };
+  }
+}
