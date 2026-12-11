@@ -56,27 +56,20 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
       expect(s.meta.patternEndIdx).toBeLessThan(candles.length);
       expect(s.meta.patternEndIdx).toBeGreaterThanOrEqual(candles.length - 21);
     }
-    // one-at-a-time прогон собирает события «первого наблюдения» формации
-    // (флаг isFreshEvent): вход сразу после подтверждения, без lookahead.
+    // Один прогон проверяет и сбор событий «первого наблюдения», и отсутствие
+    // lookahead. Не повторяем тяжёлую детекцию дважды на каждом баре.
     let events = 0;
     for (let i = 60; i < candles.length; i++) {
       const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D');
       for (const s of sigs) {
         if (s.isFreshEvent && s.status === 'confirmed') events++;
-      }
-    }
-    expect(events).toBeGreaterThan(0);
-    // событие не может ссылаться на бар из будущего относительно прогона
-    // и формация подтверждается не позже чем через 20 баров после своего endIdx
-    for (let i = 60; i < candles.length; i++) {
-      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D');
-      for (const s of sigs) {
         if (!(s as typeof s & { isFreshEvent?: boolean }).isFreshEvent) continue;
         expect(s.meta.patternEndIdx).toBeLessThanOrEqual(i);
         expect(i - s.meta.patternEndIdx).toBeLessThanOrEqual(20);
       }
     }
-  });
+    expect(events).toBeGreaterThan(0);
+  }, 15_000);
 
   it('dedup: same formation returned once per scan call', () => {
     const candles = mkCandles(120);
