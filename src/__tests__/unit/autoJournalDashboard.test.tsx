@@ -63,6 +63,22 @@ describe('useAutoJournalSignals — автосигналы дашборда по
     expect(getAllSignals()).toHaveLength(0);
   });
 
+  it('полная история не переносится в журнал: сохраняется только свежее событие', () => {
+    renderHook(() =>
+      useAutoJournalSignals(
+        [
+          sig({ is_fresh_event: false, bar_time: 1700000000000 }),
+          sig({ is_fresh_event: true, bar_time: 1700086400000 }),
+        ],
+        'BTCUSDT',
+        'D',
+      ),
+    );
+    const entries = getAllSignals();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].barTime).toBe(1700086400000);
+  });
+
   it('повторный рендер карточки не создаёт дублей (дедуп по bar_time)', () => {
     const signals = [sig()];
     const { rerender } = renderHook(() => useAutoJournalSignals(signals, 'BTCUSDT', 'D'));

@@ -1,6 +1,6 @@
-// Аудит бэктеста: one-at-a-time прогон должен собирать «свежие» события детектора
-// (patternEndIdx === i). До фикса endIdx переиндексировался коротким срезом и
-// совпадений было 0 → страница «Бэктест» всегда пустая.
+// Аудит бэктеста: однократный полный сбор подтверждённых событий должен совпадать
+// с эталонным пошаговым прогоном fresh-событий. Индексы входа остаются абсолютными,
+// а каждый сценарий рассчитывается без данных после фактического бара входа.
 import { describe, it, expect } from 'vitest';
 import { Candle } from '../../utils/candle';
 import { signalGenerator, LEGACY_GROSS_RR_POLICY } from '../../utils/signal_generator';
@@ -46,29 +46,51 @@ function mkCandles(n: number): Candle[] {
 }
 
 describe('backtest event collection (no lookahead, fresh events)', () => {
-  it('fresh signals match patternEndIdx === current bar', () => {
+  it('полный прогон сохраняет сценарии старше 20 и 60 баров и не обрезает список восемью', () => {
     const candles = mkCandles(240);
-    // sanity: детектор вообще находит формации на синтетике
-    const anySigs = signalGenerator.findSignals(candles, 'D', { execution: LEGACY_GROSS_RR_POLICY });
-    expect(anySigs.length).toBeGreaterThan(0);
-    // ключевое свойство: endIdx сигнала — абсолютный индекс бара на переданном массиве
-    for (const s of anySigs) {
+    const sigs = signalGenerator.findSignals(candles, 'D', { execution: LEGACY_GROSS_RR_POLICY });
+    expect(sigs.length).toBeGreaterThan(8);
+    expect(sigs.some(s => s.meta.patternEndIdx < candles.length - 60)).toBe(true);
+    for (const s of sigs) {
+      expect(s.meta.patternEndIdx).toBeGreaterThanOrEqual(0);
       expect(s.meta.patternEndIdx).toBeLessThan(candles.length);
-      expect(s.meta.patternEndIdx).toBeGreaterThanOrEqual(candles.length - 21);
+      expect(s.meta.entryIndex ?? s.meta.patternEndIdx).toBeLessThan(candles.length);
     }
-    // Один прогон проверяет и сбор событий «первого наблюдения», и отсутствие
-    // lookahead. Не повторяем тяжёлую детекцию дважды на каждом баре.
-    let events = 0;
+    const keys = sigs.map(s => `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('однократный полный сбор совпадает с пошаговыми fresh-событиями без lookahead', () => {
+    const candles = mkCandles(120);
+    const opts = { execution: LEGACY_GROSS_RR_POLICY } as const;
+    const direct = signalGenerator.findSignals(candles, 'D', opts)
+      .filter(s => s.status === 'confirmed' && (s.meta.entryIndex ?? -1) >= 60);
+    const directByKey = new Map(direct.map(s => [
+      `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`,
+      s,
+    ]));
+    const steppedByKey = new Map<string, typeof direct[number]>();
+
     for (let i = 60; i < candles.length; i++) {
-      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D', { execution: LEGACY_GROSS_RR_POLICY });
+      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D', opts);
       for (const s of sigs) {
-        if (s.isFreshEvent && s.status === 'confirmed') events++;
-        if (!(s as typeof s & { isFreshEvent?: boolean }).isFreshEvent) continue;
-        expect(s.meta.patternEndIdx).toBeLessThanOrEqual(i);
-        expect(i - s.meta.patternEndIdx).toBeLessThanOrEqual(20);
+        if (!s.isFreshEvent || s.status !== 'confirmed') continue;
+        expect(s.meta.entryIndex).toBe(i);
+        const key = `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`;
+        expect(steppedByKey.has(key)).toBe(false);
+        steppedByKey.set(key, s);
       }
     }
-    expect(events).toBeGreaterThan(0);
+
+    expect(steppedByKey.size).toBeGreaterThan(0);
+    expect([...directByKey.keys()].sort()).toEqual([...steppedByKey.keys()].sort());
+    for (const [key, stepped] of steppedByKey) {
+      const full = directByKey.get(key)!;
+      expect(full.meta.entryIndex).toBe(stepped.meta.entryIndex);
+      expect(full.entryPrice).toBe(stepped.entryPrice);
+      expect(full.stopLoss).toBe(stepped.stopLoss);
+      expect(full.target).toBe(stepped.target);
+    }
   }, 90_000);
 
   it('dedup: same formation returned once per scan call', () => {
@@ -77,24 +99,6 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
     const keys = sigs.map((s) => `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`);
     expect(new Set(keys).size).toBe(keys.length);
   });
-
-  it('one-at-a-time: each formation counted exactly once across the run', () => {
-    const candles = mkCandles(240);
-    const seenKeys = new Map<string, number>();
-    for (let i = 60; i < candles.length; i++) {
-      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D', { execution: LEGACY_GROSS_RR_POLICY });
-      for (const s of sigs) {
-        if (!s.isFreshEvent || s.status !== 'confirmed') continue;
-        expect(s.meta.entryIndex).not.toBeNull();
-        expect(s.meta.entryIndex!).toBeLessThanOrEqual(i);
-        const key = `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`;
-        seenKeys.set(key, (seenKeys.get(key) ?? 0) + 1);
-      }
-    }
-    // каждая формация — ровно одно событие за весь прогон
-    for (const [, count] of seenKeys) expect(count).toBe(1);
-    expect(seenKeys.size).toBeGreaterThan(0);
-  }, 90_000);
 });
 
 // === Сигнальный режим (signalManagement): проверка ТЕКУЩЕЙ стратегии целиком ===

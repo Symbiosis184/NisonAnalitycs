@@ -1,6 +1,7 @@
 // Вынос из Analysis.tsx (реконструкция): автосохранение сигналов в журнал.
-// Аудит №11: в журнал попадают сигналы со статусом pending (ожидает подтверждения)
-// и confirmed; invalidated/expired не записываем.
+// Аудит №11: в журнал попадают свежие сигналы со статусом pending и confirmed;
+// invalidated/expired не записываем. Полный исторический список отображается в
+// отчёте, но не должен массово переноситься в журнал при каждом открытии страницы.
 
 import { useEffect } from 'react';
 import type { SignalDTO } from '../api/types';
@@ -11,7 +12,7 @@ import { addSignal } from '../utils/signalJournal';
 type JournalableSignal = Pick<
   SignalDTO,
   'pattern' | 'direction' | 'entry_price' | 'stop_loss' | 'target' | 'rr' | 'quality' | 'confirmed'
-> & Partial<Pick<SignalDTO, 'bar_time' | 'lifecycle_status'>>;
+> & Partial<Pick<SignalDTO, 'bar_time' | 'lifecycle_status' | 'is_fresh_event'>>;
 
 export function useAutoJournalSignals(
   signals: JournalableSignal[] | undefined,
@@ -24,6 +25,9 @@ export function useAutoJournalSignals(
     // поэтому после сортировки по бару newest-first в журнале первым окажется
     // самый свежий сигнал.
     [...signals].forEach((signal) => {
+      // undefined сохранён для обратной совместимости старых DTO и тестовых
+      // источников; новый API всегда передаёт явный признак свежести.
+      if (signal.is_fresh_event === false) return;
       const st = signal.lifecycle_status ?? (signal.confirmed ? 'confirmed' : 'pending');
       if (st === 'pending' || st === 'confirmed') {
         const result = addSignal({

@@ -54,7 +54,7 @@ interface BtEvent {
 }
 
 /**
- * Единый one-at-a-time сбор срабатываний генератора по ЗАКРЫТЫМ свечам
+ * Единый сбор подтверждённых срабатываний генератора по ЗАКРЫТЫМ свечам
  * (без lookahead). Раньше edge-отчёт и бэктест-сводка считались двумя
  * независимыми прогонами с разной выборкой событий (пункт №3 аудита: цифры
  * расходились; пункт №2: удвоенная стоимость вычислений). Теперь события
@@ -83,27 +83,27 @@ function collectBacktestEvents(
 ): BtEvent[] {
   const events: BtEvent[] = [];
   const cutoffTime = candles[candles.length - 1].time - 730 * 24 * 3600 * 1000; // ~2 года
-  for (let i = 60; i < candles.length; i++) {
-    if (candles[i].time < cutoffTime) continue; // дешёвый skip старых баров
-    const slice = candles.slice(0, i + 1);
-    const sigs = generator.findSignals(slice, timeframe, { market });
-    for (const s of sigs) {
-      if (!(s as import("../utils/signal_generator").Signal & { isFreshEvent?: boolean }).isFreshEvent) continue;
-      if (!s.confirmed || s.status !== 'confirmed') continue; // только подтверждённые (методология «Бэктест»)
-      const entryIndex = s.meta.entryIndex;
-      if (entryIndex === null || entryIndex > i) continue;
-      events.push({
-        i: entryIndex,
-        key: `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`,
-        pattern: s.pattern,
-        direction: s.direction,
-        bounds: {
-          patternLow: s.meta.patternLow,
-          patternHigh: s.meta.patternHigh,
-          target: { targetPrice: s.target, minRR: 2, minNetRR: 2, maxCostR: 0.15 },
-        },
-      });
-    }
+  // Полный генератор чист относительно каждого входа: lifecycle находит первый
+  // бар подтверждения, а стоп/цель рассчитываются по history до entryIndex.
+  // Поэтому подтверждённые события можно собрать одним прогоном вместо повторного
+  // сканирования всей истории на каждом префиксе; выборка событий не меняется.
+  const sigs = generator.findSignals(candles, timeframe, { market });
+  for (const s of sigs) {
+    if (!s.confirmed || s.status !== 'confirmed') continue;
+    const entryIndex = s.meta.entryIndex;
+    if (entryIndex === null || entryIndex < 60 || entryIndex >= candles.length) continue;
+    if (candles[entryIndex].time < cutoffTime) continue;
+    events.push({
+      i: entryIndex,
+      key: `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`,
+      pattern: s.pattern,
+      direction: s.direction,
+      bounds: {
+        patternLow: s.meta.patternLow,
+        patternHigh: s.meta.patternHigh,
+        target: { targetPrice: s.target, minRR: 2, minNetRR: 2, maxCostR: 0.15 },
+      },
+    });
   }
   return events;
 }
@@ -422,8 +422,8 @@ export class ApiClient {
     // сбора событий и одного набора прогонов движка utils/backtest.ts (пункты
     // №2/№3 аудита: раньше считались два независимых прогона с разной выборкой).
     // На закрытых барах, без lookahead; при нехватке наблюдений — null-компоненты.
-    // One-at-a-time прогон использует отдельный генератор. Свежесть события
-    // детерминированно выводится из последнего закрытого бара без скрытого кэша.
+    // Исторический прогон использует отдельный генератор. Каждый вход и его
+    // структурная цель рассчитываются только по истории до фактического entryIndex.
     const { edge: edgeReport, backtest: backtestSummaries } = await computeBacktestReports(
       new SignalGenerator(), closedCandles, timeframe, patternMarket,
     );
@@ -473,15 +473,21 @@ export class ApiClient {
     // Обратная совместимость: одиночный HTF = ближайшая старшая ступень.
     const htfTf = higherTimeframe(timeframe);
     const htfCandles = higherSeries.find(([tf]) => tf === htfTf)?.[1] ?? null;
-    const htfTrend: TrendContext | null = htfCandles ? getTrendMacro(htfCandles, currentPrice) : null;
 
-    const apiSignals: SignalDTO[] = detectedSignals.slice(0, 8).map(s => {
+    const apiSignals: SignalDTO[] = detectedSignals.map(s => {
       const plan = toPlanDTO(planPosition({
         capitalUsd: riskSettings.capitalUsd,
         riskPct: riskSettings.riskPct,
         entryPrice: s.entryPrice,
         stopPrice: s.stopLoss,
       }));
+      // HTF-контекст исторического сценария рассчитывается на момент его входа,
+      // а не по текущему хвосту старшего ТФ. Это сохраняет no-lookahead для всего
+      // исторического списка, а не только для цены входа и структурной цели.
+      const htfHistory = htfCandles?.filter(c => c.time <= s.timestamp) ?? [];
+      const htfTrend: TrendContext | null = htfHistory.length > 0
+        ? getTrendMacro(htfHistory, htfHistory[htfHistory.length - 1].close)
+        : null;
       const htf = (htfTrend && htfTf) ? {
         timeframe: htfTf,
         trend: htfTrend,
@@ -501,6 +507,7 @@ export class ApiClient {
         net_rr: s.netRr,
         quality: s.quality,
         timestamp: s.timestamp,
+        is_fresh_event: Boolean(s.isFreshEvent),
         // У подтверждённого сигнала маркер стоит на фактическом баре входа;
         // у pending — на последнем баре формации, а цена остаётся оценочной.
         bar_time: closedCandles[s.meta.entryIndex ?? s.meta.patternEndIdx]?.time ?? s.timestamp,
@@ -822,7 +829,6 @@ export class ApiClient {
         })),
       signals: detectedSignals
         .filter((s) => s.confirmed)
-        .slice(0, 8)
         .map((s) => ({
           direction: s.direction,
           pattern: s.pattern,
@@ -833,6 +839,7 @@ export class ApiClient {
           rr: s.rr,
           quality: s.quality,
           confirmed: s.confirmed,
+          is_fresh_event: Boolean(s.isFreshEvent),
           // Ключ дедупликации автозаписи в журнал с дашборда: бар формации.
           bar_time: closedCandles[s.meta.entryIndex ?? s.meta.patternEndIdx]?.time ?? s.timestamp,
         })),

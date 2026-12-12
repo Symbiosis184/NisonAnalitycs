@@ -78,6 +78,8 @@ export interface SignalDTO {
   net_rr?: number;
   quality: number;
   timestamp: number;
+  /** Событие произошло на последнем закрытом баре переданной истории. */
+  is_fresh_event?: boolean;
   /** openTime бара входа; у pending — последнего бара формации. */
   bar_time?: number;
   /** Фактические абсолютные индексы; null у ещё не подтверждённого сценария. */
@@ -330,7 +332,7 @@ export interface MarketOverviewItem {
   patterns: Array<Pick<PatternDTO, 'name' | 'type' | 'confirmed' | 'confidence'>>;
   // bar_time включён: карточки дашборда автоматически пишут сигналы в журнал
   // (дедупликация по баре формации — см. useAutoJournalSignals).
-  signals: Array<Pick<SignalDTO, 'direction' | 'pattern' | 'entry_price' | 'stop_loss' | 'target' | 'risk' | 'rr' | 'quality' | 'confirmed' | 'bar_time'>>;
+  signals: Array<Pick<SignalDTO, 'direction' | 'pattern' | 'entry_price' | 'stop_loss' | 'target' | 'risk' | 'rr' | 'quality' | 'confirmed' | 'is_fresh_event' | 'bar_time'>>;
   support: number[];
   resistance: number[];
   volume: number;
