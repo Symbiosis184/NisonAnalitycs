@@ -65,7 +65,8 @@ describe('signalGenerator.findSignals — инварианты', () => {
     let total = 0;
     for (const seed of [1, 7, 42, 99, 2024, 31337]) {
       const signals = signalGenerator.findSignals(seededSeries(150, seed), 'D');
-      expect(signals.length).toBeLessThanOrEqual(8); // топ-8 (FIX бэктест-аудита №2: лимит поднят, чтобы свежие события не вытеснялись)
+      const keys = signals.map(s => `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`);
+      expect(new Set(keys).size).toBe(keys.length);
       for (const s of signals) {
         assertSignalInvariants(s);
         total++;
@@ -76,13 +77,13 @@ describe('signalGenerator.findSignals — инварианты', () => {
     expect(total).toBeGreaterThanOrEqual(0);
   });
 
-  it('maxResults: 0 сохраняет полное окно для Consensus, UI по умолчанию получает топ-8', () => {
+  it('по умолчанию возвращает всю историю; maxResults ограничивает список только явно', () => {
     for (const seed of [1, 7, 42, 99, 2024]) {
       const candles = seededSeries(150, seed);
       const all = signalGenerator.findSignals(candles, 'D', { maxResults: 0 });
-      const top = signalGenerator.findSignals(candles, 'D');
+      const defaultResult = signalGenerator.findSignals(candles, 'D');
       const topTwo = signalGenerator.findSignals(candles, 'D', { maxResults: 2 });
-      expect(top).toEqual(all.slice(0, 8));
+      expect(defaultResult).toEqual(all);
       expect(topTwo).toEqual(all.slice(0, 2));
     }
   });
