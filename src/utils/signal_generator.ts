@@ -259,7 +259,9 @@ export class SignalGenerator {
       },
     };
 
-    if (context) {
+    // Переданные зоны и объёмный профиль относятся к последнему закрытому бару.
+    // Не применяем их к старому входу: это был бы lookahead в пояснении пути.
+    if (context && referenceIndex === closedCount - 1) {
       const path = evaluatePricePath({
         direction,
         entry: entryPrice,
@@ -293,15 +295,17 @@ export class SignalGenerator {
     const closedCount = forming ? candles.length - 1 : candles.length;
     if (closedCount < 6) return [];
 
+    // Торговые сценарии используют тот же полный диапазон закрытой истории,
+    // что и сканер формаций. Свежесть — отдельный признак события, а не фильтр
+    // старых кандидатов; execution-политика также не обрезает историю.
     const candidates = scanPatternCandidates(candles, {
       context: { timeframe, market },
-      fromIndex: Math.max(1, closedCount - 60),
+      fromIndex: 1,
       toIndex: closedCount - 1,
     });
-    const recentCandidates = candidates.filter(candidate => candidate.patternEndIdx >= closedCount - 20);
     const signals: Signal[] = [];
     const seen = new Set<string>();
-    for (const candidate of recentCandidates) {
+    for (const candidate of candidates) {
       if (!candidate.tradeable) continue;
       const id = getPatternId(candidate.name);
       if ((id === 'TWEEZER_BOTTOM' || id === 'TWEEZER_TOP')
@@ -341,15 +345,17 @@ export class SignalGenerator {
       expired: 1,
       invalidated: 0,
     };
+    const eventIndex = (signal: Signal) => signal.meta.entryIndex ?? signal.meta.patternEndIdx;
     deduped.sort((a, b) =>
       Number(Boolean(b.isFreshEvent)) - Number(Boolean(a.isFreshEvent))
+      || eventIndex(b) - eventIndex(a)
       || rank[b.status] - rank[a.status]
       || Number(b.confirmed) - Number(a.confirmed)
       || b.quality - a.quality
       || b.rr - a.rr);
-    // UI по умолчанию получает компактный топ-8. Consensus запрашивает
-    // maxResults: 0, чтобы отбрасывание хвоста списка не искажало статистику.
-    const maxResults = opts?.maxResults ?? 8;
+    // Полная история — поведение по умолчанию. Явный maxResults оставлен для
+    // обратной совместимости специальных потребителей, но UI его не задаёт.
+    const maxResults = opts?.maxResults ?? 0;
     return maxResults === 0 ? deduped : deduped.slice(0, Math.max(0, maxResults));
   }
 

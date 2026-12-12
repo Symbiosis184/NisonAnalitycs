@@ -76,42 +76,37 @@ export default function BacktestPage() {
 
   const results = useMemo(() => {
     if (candles.length < 80) return [];
-    // Собираем все срабатывания генератора по истории one-at-a-time.
+    // Все подтверждённые события собираются одним чистым прогоном. Для каждого
+    // сценария генератор использует первый фактический entryIndex и историю только
+    // до него, поэтому повторный полный расчёт на каждом префиксе не нужен.
     // Ключ tf задаёт пороги подтверждения (timeout/дистанция уровней) — фиксируем 'D'.
     const events: Array<{ i: number; key: string; pattern: string; direction: 'long' | 'short'; bounds: FormationBounds }> = [];
-    for (let i = 60; i < candles.length; i++) {
-      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D', {
-        execution: { costs },
+    const sigs = signalGenerator.findSignals(candles, 'D', {
+      execution: { costs },
+    });
+    for (const s of sigs) {
+      // FIX бэктест-аудита №3 (по книгам Нисона): торгуем ТОЛЬКО подтверждённые
+      // сигналы — «ожидание → подтверждение». Вход привязан к фактическому
+      // закрытому бару подтверждения, а не к первому появлению формации.
+      if (!s.confirmed || s.status !== 'confirmed') continue;
+      const entryBar = s.meta.entryIndex;
+      if (entryBar === null || entryBar < 60 || entryBar >= candles.length) continue;
+      // Сигнальный режим: несём в бэктест УПРАВЛЕНИЕ ЖИВОЙ СТРАТЕГИИ —
+      // структурную цель и тот же допуск gross RR >= 2, net RR >= 2, costR <= 0.15.
+      events.push({
+        i: entryBar,
+        key: `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`,
+        pattern: s.pattern,
+        direction: s.direction,
+        bounds: {
+          patternLow: s.meta.patternLow,
+          patternHigh: s.meta.patternHigh,
+          target: { targetPrice: s.target, minRR: 2, minNetRR: 2, maxCostR: 0.15 },
+        },
       });
-      for (const s of sigs) {
-        // FIX бэктест-аудита №3 (по книгам Нисона): торгуем ТОЛЬКО подтверждённые
-        // сигналы — «ожидание → подтверждение». Раньше вход шёл по close первого
-        // появления формации (статус pending, т.е. за бар ДО подтверждения), что
-        // систематически ломало статистику (WR ~35%, отрицательная expectancy).
-        if (!s.isFreshEvent || !s.confirmed || s.status !== 'confirmed') continue;
-        // Вход привязан к фактическому закрытому бару подтверждения. Для
-        // самоподтверждённой модели это последний бар самой формации.
-        const entryBar = s.meta.entryIndex;
-        if (entryBar === null || entryBar > i) continue;
-        // Сигнальный режим: несём в бэктест УПРАВЛЕНИЕ ЖИВОЙ СТРАТЕГИИ —
-        // структурную цель и тот же допуск gross RR >= 2, net RR >= 2, costR <= 0.15.
-        // Проверяется вся стратегия (вход + стоп + цель + издержки), а не механика 2R.
-        events.push({
-          i: entryBar,
-          key: `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`,
-          pattern: s.pattern,
-          direction: s.direction,
-          bounds: {
-            patternLow: s.meta.patternLow,
-            patternHigh: s.meta.patternHigh,
-            target: { targetPrice: s.target, minRR: 2, minNetRR: 2, maxCostR: 0.15 },
-          },
-        });
-      }
     }
-    // Дедупликация событий: одна формация = одна сделка. При confirmDelay>1 один
-    // и тот же паттерн подтверждается повторно с разных баров i — без дедупа
-    // выборка раздувалась серией входов в одну структуру (артефакты «Три горы»).
+    // Дедупликация событий: одна формация = одна сделка. Ключ сохраняет прежний
+    // контракт и не даёт одной структуре попасть в статистику дважды.
     const uniqueEvents = new Map<string, typeof events[number]>();
     for (const e of events) {
       if (!uniqueEvents.has(e.key)) uniqueEvents.set(e.key, e);
