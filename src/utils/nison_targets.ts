@@ -16,6 +16,7 @@
 import { Candle } from './candle';
 import { atr } from './indicators';
 import { ZoneVoter, timeframeKey } from './zone_voter';
+import { scanPatternCandidates, type PatternCandidate } from './pattern_scanner';
 
 export interface StructuralTarget {
   level: number;      // цена цели
@@ -61,21 +62,41 @@ export function nearestStructuralTarget(
   entryPrice: number,
   direction: 'long' | 'short',
   closedCandles: Candle[],
-  opts?: { noiseFloor?: number; maxReward?: number; timeframe?: string; market?: 'stock' | 'crypto' },
+  opts?: {
+    noiseFloor?: number;
+    maxReward?: number;
+    timeframe?: string;
+    market?: 'stock' | 'crypto';
+    patternCandidates?: readonly PatternCandidate[];
+  },
 ): StructuralTarget | null {
   const noiseFloor = opts?.noiseFloor ?? Math.max(entryPrice * 0.01, atr(closedCandles, 14));
   const maxReward = opts?.maxReward ?? entryPrice * 0.20;
 
   // FIX ТФ-аудита: зоны собираются с параметрами того таймфрейма, на котором
   // строится цель (раньше всегда использовались дневные настройки).
+  const timeframe = opts?.timeframe ?? 'D';
+  const market = opts?.market ?? 'crypto';
+  const patternCandidates = opts?.patternCandidates ?? scanPatternCandidates(closedCandles, {
+    context: { timeframe, market: market === 'stock' ? 'stocks' : 'crypto' },
+  });
+  const relevantPatterns = patternCandidates.filter(candidate => {
+    if (candidate.patternEndIdx >= closedCandles.length) return false;
+    const center = (candidate.patternLow + candidate.patternHigh) / 2;
+    return Math.abs(center - entryPrice) <= maxReward * 1.5;
+  });
   const zones = ZoneVoter.collect(
     entryPrice,
     closedCandles,
-    timeframeKey(opts?.timeframe ?? 'D'),
-    opts?.market ?? 'crypto',
+    timeframeKey(timeframe),
+    market,
+    undefined,
+    relevantPatterns,
   );
-  const zoneLevels =
-    direction === 'long' ? zones.resistance.filter((z) => z.strong) : zones.support.filter((z) => z.strong);
+  // Явная книжная полоса является структурным ориентиром уже после образования.
+  // strong — проектная оценка значимости и не должна отменять книжную полосу.
+  const zoneLevels = (direction === 'long' ? zones.resistance : zones.support)
+    .filter(z => z.strong || z.bookBand !== undefined);
 
   const candidates: Array<{ level: number; kind: 'zone' | 'swing'; detail: string }> = [
     ...zoneLevels.map((z) => ({

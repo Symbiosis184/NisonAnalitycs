@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { computeSignalQuality, isReversalModel } from '../../utils/signal_quality';
 import { Candle } from '../../utils/candle';
-import { signalGenerator } from '../../utils/signal_generator';
+import { LEGACY_GROSS_RR_POLICY, signalGenerator } from '../../utils/signal_generator';
 import { detectPatterns } from '../../utils/patterns';
 
 let t = 1_700_000_000;
@@ -129,7 +129,11 @@ describe('SignalGenerator: quality больше не константа 1.0', ()
     candles.push(mk(peak - 0.3, peak, peak - 1.5, peak - 1.4, 80));
     candles.push(mk(peak - 1.4, peak - 1.3, peak - 2.6, peak - 2.5, 80));
 
-    const signals = signalGenerator.findSignals(candles, 'D');
+    // Этот набор проверяет качество и книжный допуск модели, а не экономику
+    // исполнения; costR/netRR имеют отдельные профильные тесты.
+    const signals = signalGenerator.findSignals(candles, 'D', {
+      execution: LEGACY_GROSS_RR_POLICY,
+    });
     expect(signals.length).toBeGreaterThan(0);
     expect(signals.some(s => s.direction === 'long' && isReversalModel(s.pattern))).toBe(true);
     for (const s of signals) {
@@ -140,7 +144,7 @@ describe('SignalGenerator: quality больше не константа 1.0', ()
     expect(signals.some(s => s.quality < 1.0)).toBe(true);
   });
 
-  it('разворотная модель остаётся на графике, но против основного тренда не создаёт новую позицию', () => {
+  it('книжный бычий разворот после снижения не блокируется фильтром основного тренда', () => {
     const candles: Candle[] = [...downtrend(80, 150, 1)];
     const lc = candles[candles.length - 1].close;
     candles.push(mk(lc + 0.4, lc + 0.9, lc - 1.2, lc - 0.9, 40));
@@ -159,7 +163,23 @@ describe('SignalGenerator: quality больше не константа 1.0', ()
     }
     const visible = detectPatterns(candles, 'D');
     expect(visible.some(p => p.type === 'бычий' && isReversalModel(p.name))).toBe(true);
-    const signals = signalGenerator.findSignals(candles, 'D');
-    expect(signals.some(s => s.direction === 'long' && isReversalModel(s.pattern))).toBe(false);
+    // Этот набор проверяет качество и книжный допуск модели, а не экономику
+    // исполнения; costR/netRR имеют отдельные профильные тесты.
+    const signals = signalGenerator.findSignals(candles, 'D', {
+      execution: LEGACY_GROSS_RR_POLICY,
+    });
+    expect(signals.some(s => s.direction === 'long' && isReversalModel(s.pattern))).toBe(true);
+    for (const signal of signals) {
+      const entryIndex = signal.meta.entryIndex;
+      expect(entryIndex).not.toBeNull();
+      expect(signal.quality).toBe(computeSignalQuality({
+        direction: signal.direction,
+        pattern: signal.pattern,
+        confirmCandle: candles[entryIndex!],
+        // Формация и последующий отскок не должны переписывать предшествующий тренд.
+        priorCandles: candles.slice(0, signal.meta.patternStartIdx),
+        status: signal.status,
+      }));
+    }
   });
 });

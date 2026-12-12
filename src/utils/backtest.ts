@@ -10,7 +10,13 @@
 //  • если стоп и тейк попали в одну свечу — засчитывается стоп (консервативно).
 
 import type { Candle } from './candle';
-import { cycleCostFraction, DEFAULT_COSTS, type CostModel } from './costs';
+import {
+  cycleCostFraction,
+  DEFAULT_COSTS,
+  plannedCostR,
+  plannedNetRewardRisk,
+  type CostModel,
+} from './costs';
 
 /**
  * Параметры управления позицией «как в живой стратегии» (сигнальный режим).
@@ -22,8 +28,12 @@ import { cycleCostFraction, DEFAULT_COSTS, type CostModel } from './costs';
 export interface SignalManagementParams {
   /** Абсолютная цена структурной цели (signal.target из генератора) */
   targetPrice: number;
-  /** Минимальный RR входа — фильтр согласованности с порогом генератора (>= 2) */
+  /** Минимальный gross RR входа — прежний фильтр генератора (>= 2). */
   minRR?: number;
+  /** Минимальное соотношение прибыли цели и полного убытка после издержек. */
+  minNetRR?: number;
+  /** Максимально допустимые издержки полного цикла в R. */
+  maxCostR?: number;
 }
 
 export interface BacktestConfig {
@@ -124,6 +134,10 @@ export function runBacktest(candles: Candle[], config: BacktestConfig): Backtest
       const dirOk = direction === 'long' ? sm.targetPrice > entry : sm.targetPrice < entry;
       if (!dirOk) continue;
       if (sm.minRR !== undefined && rr < sm.minRR) continue;
+      const costR = plannedCostR(entry, stop, costs);
+      const netRr = plannedNetRewardRisk(direction, entry, stop, sm.targetPrice, costs);
+      if (sm.maxCostR !== undefined && (!(costR >= 0) || costR > sm.maxCostR)) continue;
+      if (sm.minNetRR !== undefined && (!Number.isFinite(netRr) || netRr < sm.minNetRR)) continue;
       target = sm.targetPrice;
     } else {
       target = direction === 'long' ? entry + rewardRiskRatio * risk : entry - rewardRiskRatio * risk;

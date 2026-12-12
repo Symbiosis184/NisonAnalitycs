@@ -23,7 +23,7 @@ export interface QualityInput {
   pattern: string;
   /** Подтверждающая (последняя) свеча формации */
   confirmCandle: Candle;
-  /** Свечи ТОЛЬКО до подтверждающей (без look-ahead) */
+  /** История строго ДО первой свечи формации: предшествующий книжный контекст. */
   priorCandles: Candle[];
   status?: SignalStatus;
 }

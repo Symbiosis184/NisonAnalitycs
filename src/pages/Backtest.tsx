@@ -80,7 +80,9 @@ export default function BacktestPage() {
     // Ключ tf задаёт пороги подтверждения (timeout/дистанция уровней) — фиксируем 'D'.
     const events: Array<{ i: number; key: string; pattern: string; direction: 'long' | 'short'; bounds: FormationBounds }> = [];
     for (let i = 60; i < candles.length; i++) {
-      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D');
+      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D', {
+        execution: { costs },
+      });
       for (const s of sigs) {
         // FIX бэктест-аудита №3 (по книгам Нисона): торгуем ТОЛЬКО подтверждённые
         // сигналы — «ожидание → подтверждение». Раньше вход шёл по close первого
@@ -92,9 +94,8 @@ export default function BacktestPage() {
         const entryBar = s.meta.entryIndex;
         if (entryBar === null || entryBar > i) continue;
         // Сигнальный режим: несём в бэктест УПРАВЛЕНИЕ ЖИВОЙ СТРАТЕГИИ —
-        // структурную цель (s.target) и проектный фильтр исходного RR >= 2
-        // (тот же фильтр, что в findSignals). Теперь проверяется вся текущая
-        // стратегия (вход + стоп + цель), а не только точка входа с механикой 2R.
+        // структурную цель и тот же допуск gross RR >= 2, net RR >= 2, costR <= 0.15.
+        // Проверяется вся стратегия (вход + стоп + цель + издержки), а не механика 2R.
         events.push({
           i: entryBar,
           key: `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`,
@@ -103,7 +104,7 @@ export default function BacktestPage() {
           bounds: {
             patternLow: s.meta.patternLow,
             patternHigh: s.meta.patternHigh,
-            target: { targetPrice: s.target, minRR: 2 },
+            target: { targetPrice: s.target, minRR: 2, minNetRR: 2, maxCostR: 0.15 },
           },
         });
       }
@@ -160,7 +161,7 @@ export default function BacktestPage() {
       </div>
       <p className="text-sm text-slate-400 max-w-3xl">
         {t('Проверка')} <b className="text-slate-200">{t('текущей стратегии целиком')}</b>: {t('подтверждённый сигнал Нисона → вход по close свечи подтверждения, стоп = граница формации, тейк = ближайшая структурная цель (как в живом анализе), максимум удержания 60 свечей. Результат каждой сделки уменьшен на издержки цикла')} ({fmt((cycleCostFraction(costs)) * 100)}%).
-        {t('Вход без lookahead: управление позицией со следующей свечи. Вердикты внизу страницы переводят статистику в практический вывод — можно ли торговать паттерн на этом инструменте.')}
+        {' '}{t('Допуск: gross RR ≥ 2, net RR ≥ 2 и издержки цикла ≤ 0,15R. Вход без lookahead: управление позицией со следующей свечи. Вердикты внизу страницы переводят статистику в практический вывод — можно ли торговать паттерн на этом инструменте.')}
       </p>
 
       {/* Панель управления */}

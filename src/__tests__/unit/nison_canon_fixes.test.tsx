@@ -209,10 +209,10 @@ describe('P1-1: Завеса из тёмных облаков / Просвет �
     expect(res.name).toContain('(ГЭП ВЫШЕ МАКСИМУМА)');
   });
 
-  it('акции: открытие выше close, но не выше high первой свечи → не книжная завеса', () => {
+  it('акции: открытия выше close достаточно, а выше high — усиленный вариант', () => {
     const firstWhite = cc(100, 111, 99.5, 110);
     expect(PatternDetector.isDarkCloudCover(firstWhite, cc(109, 111, 101, 102), up, STOCKS).found).toBe(false);
-    expect(PatternDetector.isDarkCloudCover(firstWhite, cc(110.5, 112, 101, 102), up, STOCKS).found).toBe(false);
+    expect(PatternDetector.isDarkCloudCover(firstWhite, cc(110.5, 112, 101, 102), up, STOCKS).found).toBe(true);
     expect(PatternDetector.isDarkCloudCover(firstWhite, cc(111.5, 112, 101, 102), up, STOCKS).found).toBe(true);
   });
 
@@ -224,10 +224,11 @@ describe('P1-1: Завеса из тёмных облаков / Просвет �
     expect(res.name).not.toContain('(ГЭП');
   });
 
-  it('просвет: открытие ВЫШЕ close больше чем на допуск → reject (граница теста сохранена)', () => {
+  it('просвет на акциях: требуется открытие ниже минимума первой свечи', () => {
     const firstBlack = cc(110, 110.5, 99, 100);
     expect(PatternDetector.isPiercingPattern(firstBlack, cc(101, 109, 100.5, 108), down, STOCKS).found).toBe(false);
-    expect(PatternDetector.isPiercingPattern(firstBlack, cc(99.5, 109, 99, 108), down, STOCKS).found).toBe(true);
+    expect(PatternDetector.isPiercingPattern(firstBlack, cc(99.5, 109, 99, 108), down, STOCKS).found).toBe(false);
+    expect(PatternDetector.isPiercingPattern(firstBlack, cc(98.5, 109, 98, 108), down, STOCKS).found).toBe(true);
   });
 });
 

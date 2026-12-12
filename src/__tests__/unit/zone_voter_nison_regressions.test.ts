@@ -24,18 +24,36 @@ describe('S/R: хронология полярности и независимы
   beforeEach(() => ZoneVoter.clearCache());
 
   it('возврат до пробоя не создаёт полярность', () => {
-    const zones = ZoneVoter.collect(111.2, polarityBeforeBreak, 'swing');
+    const beforeBreak = polarityBeforeBreak.slice(0, 9);
+    const zones = ZoneVoter.collect(beforeBreak[beforeBreak.length - 1].close, beforeBreak, 'swing');
     expect(zones.support.some((z) =>
       Math.abs(z.level - 110) < 0.8 && z.reasons.some((r) => r.includes('полярность')),
     )).toBe(false);
   });
 
-  it('полярность появляется только при последовательности пробой → возврат', () => {
-    const zones = ZoneVoter.collect(110.4, polarityAfterBreak, 'swing');
-    const polarity = zones.support.find((z) =>
-      Math.abs(z.level - 110) < 0.8 && z.sources.includes('polarity'));
+  it('пробой создаёт потенциальную полярность ещё до возврата', () => {
+    const brokenWithoutReturn = polarityBeforeBreak.slice(0, 10);
+    const supMap = new Map<number, ZoneClusterData>();
+    const resMap = new Map<number, ZoneClusterData>();
+    (ZoneVoter as any).addPolarityLevels(111, brokenWithoutReturn, supMap, resMap, {
+      tolerance: 0.005, breakPct: 0.003, lookback: 150, swingSpan: 3,
+    });
+    const polarity = [...supMap.values()].find(z => z.sources?.includes('polarity'));
+    expect(polarity).toBeDefined();
+    expect(polarity!.touches).toBe(0);
+    expect(polarity!.reasons.some(r => r.includes('возврата ещё не было'))).toBe(true);
+  });
+
+  it('возврат после пробоя отдельно подтверждает полярность', () => {
+    const supMap = new Map<number, ZoneClusterData>();
+    const resMap = new Map<number, ZoneClusterData>();
+    (ZoneVoter as any).addPolarityLevels(110.4, polarityAfterBreak, supMap, resMap, {
+      tolerance: 0.005, breakPct: 0.003, lookback: 150, swingSpan: 3,
+    });
+    const polarity = [...supMap.values()].find(z => z.sources?.includes('polarity'));
     expect(polarity).toBeDefined();
     expect(polarity!.formedAt).toBe(polarityAfterBreak[4].time);
+    expect(polarity!.touches).toBe(1);
     expect(polarity!.lastTouch).toBeGreaterThanOrEqual(polarityAfterBreak[10].time);
   });
 
@@ -60,6 +78,34 @@ describe('S/R: хронология полярности и независимы
       expect(zone.votes).toBe(zone.sources.length);
     }
   });
+
+  it('создание и слияние источников не добавляют фиктивные касания', () => {
+    const map = new Map<number, ZoneClusterData>();
+    addLevelToMap(map, 100, 'длинное тело', 20, 0.005, undefined,
+      { source: 'long-body', formedAt: 20 });
+    addLevelToMap(map, 100.2, 'MA50', 30, 0.005, undefined,
+      { source: 'ma', formedAt: 30 });
+    expect(map.size).toBe(1);
+    expect([...map.values()][0].touches).toBe(0);
+
+    addLevelToMap(map, 100.1, 'два реальных ретеста', 40, 0.005, 2,
+      { source: 'swing', formedAt: 10 });
+    expect([...map.values()][0].touches).toBe(2);
+  });
+
+  it('диапазон завершённого молота создаёт книжную поддержку без ретеста', () => {
+    const candles = flat(20, 100);
+    const candidate = {
+      name: 'МОЛОТ', direction: 'long' as const, formationSize: 1,
+      patternStartIdx: 5, patternEndIdx: 5, patternLow: 95, patternHigh: 105,
+      tradeable: true,
+    };
+    const result = ZoneVoter.collect(100, candles, 'swing', 'crypto', undefined, [candidate]);
+    const zone = result.support.find(z => z.sources.includes('pattern'));
+    expect(zone).toBeDefined();
+    expect(zone?.bookBand).toMatchObject({ lo: 95, hi: 105, role: 'support', startCheckIndex: 6 });
+    expect(zone?.availableAt).toBe(candles[5].time);
+  });
 });
 
 describe('S/R: окна Нисона как фактические зоны', () => {
@@ -82,15 +128,20 @@ describe('S/R: окна Нисона как фактические зоны', ()
     expect(window!.level + window!.halfWidth).toBeGreaterThanOrEqual(102);
     expect(window!.formedAt).toBe(windowCandles[21].time);
     expect(window!.votes).toBeGreaterThanOrEqual(1);
+    // Само окно задаёт поддержку, но его создание не является ретестом.
+    expect(window!.touches).toBe(0);
   });
 
-  it('окна не включаются на крипте, а закрытие за границей отменяет зону', () => {
+  it('окна не включаются на крипте, а после пробоя поддержка окна становится сопротивлением', () => {
     const crypto = ZoneVoter.collect(104, windowCandles, 'swing', 'crypto');
     expect([...crypto.support, ...crypto.resistance].some((z) => z.sources.includes('window'))).toBe(false);
 
     const broken = [...windowCandles, c(103, 103.5, 98.5, 99)];
     const stock = ZoneVoter.collect(99, broken, 'swing', 'stock');
-    expect([...stock.support, ...stock.resistance].some((z) => z.sources.includes('window'))).toBe(false);
+    expect(stock.support.some((z) => z.sources.includes('window'))).toBe(false);
+    const flipped = stock.resistance.find((z) => z.sources.includes('window'));
+    expect(flipped).toBeDefined();
+    expect(flipped!.reasons.some(r => r.includes('полярность'))).toBe(true);
   });
 
   it('окно вниз — сопротивление', () => {

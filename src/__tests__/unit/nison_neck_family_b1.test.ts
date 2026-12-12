@@ -112,12 +112,14 @@ describe('B1: семья шеи достижима при open₂ == close₁ (�
     expect(res.found).toBe(false);
   });
 
-  it('контекст роста → found === false (медвежья модель продолжения спада)', () => {
+  it('та же геометрия толчка в период роста → бычий сигнал глоссария', () => {
     const prevRally = zigUp(30, 100, 0.8);
     const lc = prevRally[prevRally.length - 1].close;
     const blackUp = cc(lc + 10, lc + 10.5, lc + 1, lc);
-    const white = cc(blackUp.close, blackUp.close + 0.4, blackUp.low - 0.1, blackUp.low + 0.3);
-    expect(PatternDetector.isNeckFamily(blackUp, white, prevRally).found).toBe(false);
+    const white = cc(blackUp.close, blackUp.close + 6.1, blackUp.close - 0.1, blackUp.close + 4);
+    const result = PatternDetector.isNeckFamily(blackUp, white, prevRally);
+    expect(result.found).toBe(true);
+    expect(result.name).toBe('ТОЛЧОК (БЫЧИЙ)');
   });
 
   it('боковик → found === false', () => {

@@ -3,6 +3,9 @@ import type { CandleDTO } from '../../api/types';
 import {
   disparityIndex,
   kagi,
+  kagiLogicalLines,
+  kagiLongLineMidpoints,
+  kagiMultiLevelBreaks,
   renko,
   threeLineBreak,
   type ChartDirection,
@@ -67,6 +70,7 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
   const [brickPct, setBrickPct] = useState(1);
   const [kagiType, setKagiType] = useState<'fixed' | 'percent'>('percent');
   const [kagiValue, setKagiValue] = useState(2);
+  const [kagiLevels, setKagiLevels] = useState(1);
   const points = useMemo(
     () => candles.map(c => ({ time: c.time, close: c.close })).filter(c => Number.isFinite(c.close)),
     [candles],
@@ -91,6 +95,26 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
     () => method === 'kagi' ? kagi(points, { type: kagiType, value: kagiValue }) : [],
     [method, points, kagiType, kagiValue],
   );
+  const kagiBreaks = useMemo(
+    () => method === 'kagi' ? kagiMultiLevelBreaks(kagiSegments, kagiLevels) : [],
+    [method, kagiSegments, kagiLevels],
+  );
+  const kagiMidpoints = useMemo(() => {
+    if (method !== 'kagi') return [];
+    const lengths = kagiLogicalLines(kagiSegments)
+      .filter(line => line.completed)
+      .map(line => Math.abs(line.endPrice - line.startPrice))
+      .sort((a, b) => a - b);
+    if (lengths.length === 0) return [];
+    // У Нисона нет числового порога длинной линии. Для компактного отображения
+    // используем медиану завершённых линий как явно обозначенную формализацию.
+    const middle = Math.floor(lengths.length / 2);
+    const median = lengths.length % 2 === 1
+      ? lengths[middle]
+      : (lengths[middle - 1] + lengths[middle]) / 2;
+    return kagiLongLineMidpoints(kagiSegments, median).slice(-4);
+  }, [method, kagiSegments]);
+  const lastKagiBreak = kagiBreaks[kagiBreaks.length - 1];
 
   const methods: Array<{ id: Method; label: string }> = [
     { id: 'disparity', label: t('Индекс разницы') },
@@ -102,7 +126,7 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
     disparity: t('Значение выше нуля — закрытие выше SMA, ниже нуля — закрытие ниже SMA. Чем дальше значение от нуля, тем сильнее цена отклонилась от средней. Экстремальное отклонение само по себе не означает разворот; период SMA — настройка проекта.'),
     break: t('Новая линия появляется только при закрытии за соответствующим экстремумом предыдущих линий, поэтому мелкие откаты отбрасываются. Смена направления подтверждает разворот по правилам этого метода, но сама по себе не является входом.'),
     renko: t('Кирпич строится только после движения закрытия на заданный размер: время и незначительные колебания отбрасываются. Для разворотного кирпича требуется обратное движение на два размера кирпича. Процентный размер — настройка проекта.'),
-    kagi: t('Линия разворачивается после обратного движения на заданный порог. Превышение предыдущего плеча делает линию толстой (ян), пробой предыдущей талии — тонкой (инь). Фиксированный или процентный порог — настройка проекта.'),
+    kagi: t('Линия разворачивается после обратного движения на заданный порог. Прорыв одного или нескольких предыдущих плеч/талий — бычье/медвежье подтверждение. Середина завершённой длинной восходящей линии — потенциальная поддержка, нисходящей — сопротивление. Для отображения длинной считается линия не короче медианы завершённых: это рабочая формализация, числового порога у Нисона нет.'),
   };
   const color = (direction: ChartDirection) => direction === 'up' ? '#34d399' : '#fb7185';
 
@@ -165,6 +189,16 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
                 className="w-24 rounded border border-gray-700 bg-gray-900 px-2 py-1 text-gray-200"
               />
               <span>{kagiType === 'percent' ? '%' : t('ед. цены')}</span>
+              <select
+                aria-label={t('Подтверждение прорыва Kagi')}
+                value={kagiLevels}
+                onChange={e => setKagiLevels(Number(e.target.value))}
+                className="rounded border border-gray-700 bg-gray-900 px-2 py-1 text-gray-200"
+              >
+                <option value={1}>{t('1 уровень')}</option>
+                <option value={2}>{t('2 уровня')}</option>
+                <option value={3}>{t('3 уровня')}</option>
+              </select>
             </>
           )}
         </div>
@@ -225,12 +259,25 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
         })()}
 
         {method === 'kagi' && (() => {
-          const s = scale(kagiSegments.flatMap(segment => [segment.startPrice, segment.endPrice]));
+          const s = scale([
+            ...kagiSegments.flatMap(segment => [segment.startPrice, segment.endPrice]),
+            ...kagiMidpoints.map(level => level.price),
+          ]);
           if (!s || kagiSegments.length === 0) return <EmptyChart text={t('Движение закрытия ещё не достигло порога Kagi')} />;
           const step = (W - 2 * PAD_X) / Math.max(1, kagiSegments.length);
           return (
             <svg viewBox={`0 0 ${W} ${H}`} className="h-64 w-full" role="img" aria-label="Kagi">
               <Axis min={s.min} max={s.max} />
+              {kagiMidpoints.map((level, i) => (
+                <g key={`midpoint-${level.availableAt}-${i}`} opacity={0.65}>
+                  <line
+                    x1={PAD_X} x2={W - PAD_X} y1={s.y(level.price)} y2={s.y(level.price)}
+                    stroke={level.role === 'support' ? '#34d399' : '#fb7185'}
+                    strokeDasharray="6 5" strokeWidth={1.2}
+                  />
+                  <text x={W - PAD_X + 4} y={s.y(level.price) + 3} fill="#94a3b8" fontSize="10">M</text>
+                </g>
+              ))}
               {kagiSegments.map((segment, i) => {
                 const x1 = PAD_X + i * step;
                 const x2 = x1 + step;
@@ -256,7 +303,15 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
           {method === 'disparity' && `${t('Отклонение close от SMA')} ${period}; ${t('последнее')}: ${Number.isFinite(lastDisparity) ? lastDisparity.toFixed(2) + '%' : '—'}`}
           {method === 'break' && `${t('Линий')}: ${breakLines.length}`}
           {method === 'renko' && `${t('Кирпичей')}: ${bricks.length} · ${t('фиксированный размер')}: ${formatPrice(brickSize)}`}
-          {method === 'kagi' && `${t('Отрезков')}: ${kagiSegments.length} · ${t('толстая линия — ян, тонкая — инь')}`}
+          {method === 'kagi' && (
+            <>
+              {`${t('Отрезков')}: ${kagiSegments.length} · ${t('толстая линия — ян, тонкая — инь')} · ${t('Прорыв')}: `}
+              {lastKagiBreak
+                ? `${lastKagiBreak.levels} · ${lastKagiBreak.direction === 'up' ? t('вверх') : t('вниз')} · ${formatPrice(lastKagiBreak.price)}`
+                : '—'}
+              {` · M S/R: ${kagiMidpoints.length}`}
+            </>
+          )}
         </span>
         <span>{t('Построение по закрытиям; само по себе не является торговым сигналом.')}</span>
       </div>

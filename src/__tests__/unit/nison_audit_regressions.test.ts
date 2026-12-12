@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { c } from '../helpers/candles';
 import { PatternDetector } from '../../utils/pattern_engine';
 import { scanPatternCandidates } from '../../utils/pattern_scanner';
-import { detectPatterns } from '../../utils/patterns';
+import { detectPatterns, patternStory } from '../../utils/patterns';
 import { getPatternId, isDojiPatternName, requiresPriceConfirmation } from '../../utils/pattern_ids';
 import { resolveSignalLifecycle } from '../../utils/signal_lifecycle';
+import { hasTweezerBookSignificance } from '../../utils/signal_generator';
 
 const STOCKS = { market: 'stocks' as const };
 
@@ -89,6 +90,17 @@ describe('Регрессии книжных границ и ложных мод�
     ).found).toBe(true);
   });
 
+  it('спружинивание определяется ложным пробоем, а не цветом последней свечи', () => {
+    const base = Array.from({ length: 24 }, () => c(100, 100.2, 99.8, 100));
+    expect(PatternDetector.isSpring([...base, c(100.3, 100.4, 99, 100.2)]).found).toBe(true);
+    expect(PatternDetector.isUpthrust([...base, c(99.9, 100.6, 99.7, 100)]).found).toBe(true);
+  });
+
+  it('несовершенный молот допускает нижнюю тень меньше одного тела', () => {
+    const result = PatternDetector.isImperfectHammer(c(100, 100.4, 99.95, 100.2), decline());
+    expect(result.found).toBe(true);
+  });
+
   it('краткий откат внутри основного роста остаётся предшествующим снижением', () => {
     const history = [
       ...rally(12),
@@ -108,6 +120,26 @@ describe('Регрессии книжных границ и ложных мод�
     expect(PatternDetector.isNeckFamily(black, inNeck, decline()).name).toBe('НА ШЕЕ');
     expect(getPatternId('НИЖЕ ШЕИ')).toBe('ON_NECK');
     expect(getPatternId('НА ШЕЕ')).toBe('IN_NECK');
+  });
+
+  it('звёздная часть может содержать несколько маленьких свечей', () => {
+    const morning = [
+      ...decline(), c(108, 108.5, 98, 99),
+      c(98.5, 98.7, 98.2, 98.4), c(98.4, 98.8, 98.2, 98.6),
+      c(98.7, 105, 98.5, 104),
+    ];
+    const morningResult = PatternDetector.isMorningStar(morning, STOCKS);
+    expect(morningResult.found).toBe(true);
+    expect(morningResult.formationSize).toBe(4);
+
+    const evening = [
+      ...rally(), c(92, 103, 91.5, 102),
+      c(102.2, 102.5, 101.8, 102), c(102.1, 102.6, 101.9, 102.3),
+      c(102.2, 102.5, 96, 96.5),
+    ];
+    const eveningResult = PatternDetector.isEveningStar(evening, STOCKS);
+    expect(eveningResult.found).toBe(true);
+    expect(eveningResult.formationSize).toBe(4);
   });
 
   it('три метода требуют предшествующего тренда', () => {
@@ -143,13 +175,163 @@ describe('Регрессии книжных границ и ложных мод�
     expect(found.formationSize).toBe(12);
   });
 
-  it('три горы требуют отдельную медвежью свечу после последней горы', () => {
-    const weak = [...threeMountainsBase, c(104, 105, 102.5, 103)];
-    expect(PatternDetector.isThreeMountains(weak).found).toBe(false);
-    const confirmed = [...threeMountainsBase, c(103, 104, 100, 100.5)];
-    const found = PatternDetector.isThreeMountains(confirmed);
+  it('три горы требуют медвежий свечной индикатор на последней горе', () => {
+    const found = PatternDetector.isThreeMountains(threeMountainsBase);
     expect(found.found).toBe(true);
-    expect(found.formationSize).toBe(12);
+    expect(found.endIndex).toBe(10);
+    expect(found.formationSize).toBe(9);
+
+    const unconfirmed = threeMountainsBase.map((bar, i) => i === 10
+      ? c(108, 110.2, 107.8, 109.5)
+      : bar);
+    expect(PatternDetector.isThreeMountains(unconfirmed).found).toBe(false);
+    // Произвольная чёрная свеча позже не заменяет индикатор на последней горе.
+    expect(PatternDetector.isThreeMountains([...unconfirmed, c(103, 104, 100, 100.5)]).found).toBe(false);
+
+    const candidates = scanPatternCandidates(threeMountainsBase);
+    expect(candidates.find(p => p.name === 'ТРИ ГОРЫ (ВЕРШИНА)')?.patternEndIdx).toBe(10);
+  });
+
+  it('три горы допускают последовательно повышающиеся вершины', () => {
+    const risingPeaks = threeMountainsBase.map((bar, i) => {
+      if (i === 2) return c(108, 110, 106, 108);
+      if (i === 6) return c(108, 111, 106, 108);
+      return bar;
+    });
+    // Третья вершина 110.2 > 111 здесь не подходит: делаем её выше второй.
+    risingPeaks[10] = c(108, 112, 107.8, 108);
+    expect(PatternDetector.isThreeMountains(risingPeaks).found).toBe(true);
+  });
+
+  it('отдельная звезда дожи требует разрыва тела на акциях и ждёт подтверждения', () => {
+    const first = c(92, 103, 91.5, 102);
+    const star = c(103, 103.4, 102.8, 103.05);
+    const found = PatternDetector.isDojiStar(first, star, rally(), STOCKS);
+    expect(found.found).toBe(true);
+    expect(getPatternId(found.name)).toBe('DOJI_STAR_TOP');
+    expect(requiresPriceConfirmation(found.name)).toBe(true);
+    expect(PatternDetector.isDojiStar(first, c(102, 102.4, 101.8, 102.05), rally(), STOCKS).found).toBe(false);
+
+    const candidates = scanPatternCandidates([...rally(), first, star], { context: STOCKS });
+    expect(candidates.find(p => p.name === 'ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ')?.direction).toBe('short');
+  });
+
+  it('три звезды остаются контекстным предупреждением без стрелки', () => {
+    const candles = [
+      ...rally(),
+      c(93, 93.4, 92.6, 93.02),
+      c(94, 94.4, 93.8, 94.02),
+      c(93, 93.4, 92.6, 93.01),
+    ];
+    expect(PatternDetector.isTriStar(candles, STOCKS).found).toBe(true);
+    const candidate = scanPatternCandidates(candles, { context: STOCKS })
+      .find(p => p.name === 'ТРИ ЗВЕЗДЫ НА ВЕРШИНЕ');
+    expect(candidate?.direction).toBe('neutral');
+    expect(candidate?.tradeable).toBe(false);
+  });
+
+  it('особое основание три реки обновляет минимум второй свечой', () => {
+    const candles = [
+      ...decline(),
+      c(108, 108.5, 98, 99),
+      c(99.5, 99.7, 96.5, 99.2),
+      c(99.15, 99.4, 99, 99.25),
+    ];
+    const found = PatternDetector.isUniqueThreeRiverBottom(candles);
+    expect(found.found).toBe(true);
+    expect(getPatternId(found.name)).toBe('UNIQUE_THREE_RIVER_BOTTOM');
+    const noNewLow = [...candles];
+    noNewLow[noNewLow.length - 2] = c(99.5, 99.7, 98.5, 99.2);
+    expect(PatternDetector.isUniqueThreeRiverBottom(noNewLow).found).toBe(false);
+  });
+
+  it('центральная высокая гора распознаётся как три Будды', () => {
+    const candles = threeMountainsBase.map((bar, i) => i === 6 ? c(108, 112, 106, 108) : bar);
+    const found = PatternDetector.isThreeMountains(candles);
+    expect(found.found).toBe(true);
+    expect(found.name).toBe('ТРИ БУДДЫ (ВЕРШИНА)');
+    expect(getPatternId(found.name)).toBe('THREE_BUDDHA_TOP');
+  });
+
+  it('центральная глубокая впадина распознаётся как перевёрнутая модель три Будды', () => {
+    const base = threeRiversBase.map((bar, i) => i === 6 ? c(101, 102, 98, 101) : bar);
+    const found = PatternDetector.isThreeRivers([...base, c(105, 107, 104, 106.5)]);
+    expect(found.found).toBe(true);
+    expect(found.name).toBe('ПЕРЕВЁРНУТАЯ МОДЕЛЬ ТРИ БУДДЫ');
+    expect(getPatternId(found.name)).toBe('INVERTED_THREE_BUDDHA');
+  });
+
+  it('две чёрные разрывающие свечи и скатившаяся звезда сохраняют разную геометрию', () => {
+    const twoBlack = [
+      ...rally(), c(92, 93, 91.5, 92.5),
+      c(90, 90.5, 88, 88.5), c(88.4, 88.6, 86.5, 87),
+    ];
+    expect(PatternDetector.isTwoBlackGapping(twoBlack, STOCKS).found).toBe(true);
+    expect(PatternDetector.isTwoBlackGapping(twoBlack, { market: 'crypto' }).found).toBe(true);
+
+    const collapsing = [
+      ...rally(), c(92, 103, 91.5, 102),
+      c(90, 90.4, 89.6, 90.02), c(89, 89.2, 87.5, 88),
+    ];
+    const found = PatternDetector.isCollapsingDojiStar(collapsing, STOCKS);
+    expect(found.found).toBe(true);
+    expect(getPatternId(found.name)).toBe('COLLAPSING_DOJI_STAR');
+  });
+
+  it('разрывающий дожи вниз распознаётся только в спаде и с разрывом на акциях', () => {
+    const first = c(108, 108.5, 98, 99);
+    const doji = c(97, 97.4, 96.6, 97);
+    const found = PatternDetector.isGappingDoji(first, doji, decline(), STOCKS);
+    expect(found.found).toBe(true);
+    expect(found.name).toBe('РАЗРЫВАЮЩИЙ ДОЖИ ВНИЗ');
+    expect(PatternDetector.isGappingDoji(first, doji, rally(), STOCKS).found).toBe(false);
+  });
+
+  it('три окна образуют предупреждение зрелости на третьем разрыве', () => {
+    const candles = [
+      c(99, 100, 98, 99.5), c(101, 102, 100.5, 101.5),
+      c(103, 104, 102.5, 103.5), c(105, 106, 104.5, 105.5),
+    ];
+    const found = PatternDetector.isThreeWindows(candles, STOCKS);
+    expect(found.found).toBe(true);
+    expect(found.name).toBe('ТРИ ОКНА ВВЕРХ');
+    expect(found.formationSize).toBe(4);
+    expect(PatternDetector.isThreeWindows(candles, { market: 'crypto' }).found).toBe(false);
+  });
+
+  it('восемь рекордных максимумов остаются контекстом без самостоятельной стрелки', () => {
+    const records = [c(99, 100, 98, 99), ...Array.from({ length: 8 }, (_, i) => {
+      const open = 100 + i;
+      return c(open, open + 1, open - 0.5, open + 0.5);
+    })];
+    const found = PatternDetector.isRecordSessions(records);
+    expect(found.found).toBe(true);
+    expect(found.name).toContain('8');
+    const candidate = scanPatternCandidates(records).find(p => p.name.startsWith('РЕКОРДНЫЕ МАКСИМУМЫ'));
+    expect(candidate?.direction).toBe('neutral');
+    expect(candidate?.tradeable).toBe(false);
+  });
+
+  it('пологие модели требуют дугу маленьких тел и завершающее окно на акциях', () => {
+    const top = [
+      ...rally(),
+      c(92.8, 93.3, 92.5, 93), c(93.9, 94.3, 93.6, 94),
+      c(94.9, 95.3, 94.6, 95), c(94.1, 94.4, 93.7, 93.9),
+      c(93.1, 93.3, 92.7, 92.9), c(92, 92.5, 91, 91.5),
+    ];
+    const topResult = PatternDetector.isDumplingTop(top, STOCKS);
+    expect(topResult.found).toBe(true);
+    expect(topResult.formationSize).toBe(6);
+
+    const bottom = [
+      ...decline(),
+      c(107.2, 107.5, 106.8, 107), c(106.2, 106.5, 105.8, 106),
+      c(105.2, 105.5, 104.8, 105), c(105.9, 106.3, 105.7, 106.1),
+      c(106.9, 107.3, 106.7, 107.1), c(108, 110.5, 108.5, 110),
+    ];
+    const bottomResult = PatternDetector.isFryPanBottom(bottom, STOCKS);
+    expect(bottomResult.found).toBe(true);
+    expect(bottomResult.formationSize).toBe(6);
   });
 
   it('башни поддерживают переменную консолидацию и фактические границы', () => {
@@ -181,6 +363,49 @@ describe('Регрессии книжных границ и ложных мод�
 });
 
 describe('Модельно-специфичные подтверждения Нисона', () => {
+  it('дожи-звезда подтверждается входом в первое тело и отменяется белой свечой', () => {
+    const first = c(92, 103, 91.5, 102);
+    const star = c(103, 103.4, 102.8, 103.05);
+    const base = [...rally(), first, star];
+    const idx = base.length - 1;
+    const bounds = { patternLow: 91.5, patternHigh: 103.4 };
+    expect(resolveSignalLifecycle(base, idx, 'short', star.close, bounds, base.length, 'ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ').status).toBe('pending');
+    const confirmed = [...base, c(102.5, 103, 96, 96.5)];
+    expect(resolveSignalLifecycle(confirmed, idx, 'short', star.close, bounds, confirmed.length, 'ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ')).toMatchObject({
+      status: 'confirmed', confirmationIndex: idx + 1,
+    });
+    const invalidated = [...base, c(103, 104, 102.5, 103.5)];
+    expect(resolveSignalLifecycle(invalidated, idx, 'short', star.close, bounds, invalidated.length, 'ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ').status).toBe('invalidated');
+  });
+
+  it('разрывающий дожи подтверждается следующей чёрной свечой, а длинная белая отменяет сигнал', () => {
+    const first = c(108, 108.5, 98, 99);
+    const doji = c(97, 97.4, 96.6, 97);
+    const base = [...decline(), first, doji];
+    const idx = base.length - 1;
+    const bounds = { patternLow: 96.6, patternHigh: 108.5 };
+    const confirmed = [...base, c(96.8, 97, 95.5, 96)];
+    expect(resolveSignalLifecycle(confirmed, idx, 'short', 97, bounds, confirmed.length, 'РАЗРЫВАЮЩИЙ ДОЖИ ВНИЗ')).toMatchObject({
+      status: 'confirmed', confirmationIndex: idx + 1,
+    });
+    const morning = [...base, c(97.5, 104.5, 97, 104)];
+    expect(resolveSignalLifecycle(morning, idx, 'short', 97, bounds, morning.length, 'РАЗРЫВАЮЩИЙ ДОЖИ ВНИЗ').status).toBe('invalidated');
+  });
+
+  it('три окна подтверждаются закрытием через последнее окно', () => {
+    const base = [
+      c(99, 100, 98, 99.5), c(101, 102, 100.5, 101.5),
+      c(103, 104, 102.5, 103.5), c(105, 106, 104.5, 105.5),
+    ];
+    const bounds = { patternLow: 98, patternHigh: 106 };
+    const idx = base.length - 1;
+    expect(resolveSignalLifecycle(base, idx, 'short', 105.5, bounds, base.length, 'ТРИ ОКНА ВВЕРХ').status).toBe('pending');
+    const confirmed = [...base, c(105, 105.2, 103, 103.5)];
+    expect(resolveSignalLifecycle(confirmed, idx, 'short', 105.5, bounds, confirmed.length, 'ТРИ ОКНА ВВЕРХ')).toMatchObject({
+      status: 'confirmed', confirmationIndex: idx + 1,
+    });
+  });
+
   it('только две вороны из этой группы ждут следующую сессию', () => {
     expect(requiresPriceConfirmation('ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ')).toBe(true);
     expect(requiresPriceConfirmation('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ')).toBe(false);
@@ -237,20 +462,21 @@ describe('Модельно-специфичные подтверждения Н�
 });
 
 
-describe('Ценовое подтверждение стрелок разворота', () => {
+describe('Стрелки завершённых разворотных моделей', () => {
   const engulfing = [
     ...decline(),
     c(108, 108.3, 105.7, 106),
     c(105.5, 110, 105, 109.5),
   ];
 
-  it('завершённое бычье поглощение распознано, но стрелка ждёт ценовую реакцию', () => {
+  it('завершённое бычье поглощение сохраняет стрелку независимо от следующей реакции', () => {
     const result = detectPatterns(
       [...engulfing, c(109, 109.8, 106, 107)], 'D', STOCKS,
     ).find((p) => p.name.startsWith('БЫЧЬЕ ПОГЛОЩЕНИЕ'));
 
     expect(result?.confirmed).toBe(true);
-    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.priceDirection).toBe('bullish');
     expect(result?.confirmationIndex).toBe(engulfing.length - 1);
   });
 
@@ -266,7 +492,7 @@ describe('Ценовое подтверждение стрелок развор�
   });
 });
 
-describe('Контекстные стрелки дожи', () => {
+describe('Нейтральные дожи без самостоятельных стрелок', () => {
   it('дожи после роста остаётся предупреждением без преждевременной стрелки', () => {
     const result = detectPatterns([
       ...rally(),
@@ -280,7 +506,7 @@ describe('Контекстные стрелки дожи', () => {
     expect(result?.confirmationIndex).toBe(rally().length);
   });
 
-  it('дожи после роста даёт красную стрелку после закрытия ниже минимума', () => {
+  it('закрытие ниже минимума не превращает одиночный дожи в медвежью модель', () => {
     const result = detectPatterns([
       ...rally(),
       c(93, 94, 92.4, 93),
@@ -289,11 +515,11 @@ describe('Контекстные стрелки дожи', () => {
 
     expect(result?.type).toBe('нейтральный');
     expect(result?.confirmed).toBe(true);
-    expect(result?.priceConfirmed).toBe(true);
-    expect(result?.priceDirection).toBe('bearish');
+    expect(result?.priceConfirmed).toBe(false);
+    expect(result?.priceDirection).toBeUndefined();
   });
 
-  it('дожи на вершине не получает стрелку без закрытия ниже своего минимума', () => {
+  it('дожи на вершине не получает самостоятельную стрелку', () => {
     const result = detectPatterns([
       ...rally(),
       c(93, 94, 92.4, 93),
@@ -362,6 +588,64 @@ describe('Пинцет через несколько сессий', () => {
     expect(result?.patternStartIdx).toBe(candles.length - 3);
     expect(result?.formationSize).toBe(3);
     expect(result?.patternHigh).toBe(110);
+  });
+
+  it('не признаёт возврат к уровню после промежуточного пробоя пинцетом', () => {
+    const cases = [
+      {
+        candles: [
+          ...rally(25, 50, 2),
+          c(100, 110, 99, 105),
+          c(105, 112, 101, 111),
+          c(103, 110, 102, 104),
+        ],
+        name: 'ПИНЦЕТ (ВЕРХ)',
+      },
+      {
+        candles: [
+          ...decline(25, 150, 2),
+          c(105, 106, 100, 101),
+          c(101, 104, 98, 99),
+          c(103, 104, 100, 102),
+        ],
+        name: 'ПИНЦЕТ (НИЗ)',
+      },
+    ];
+    for (const fixture of cases) {
+      const result = scanPatternCandidates(fixture.candles)
+        .find(p => p.name.startsWith(fixture.name) && p.patternEndIdx === fixture.candles.length - 1);
+      expect(result).toBeUndefined();
+    }
+  });
+
+  it('на дневном ТФ отделяет геометрию от книжной значимости сигнала', () => {
+    const candles = [
+      ...rally(45, 50, 2),
+      c(100, 110, 99, 105),
+      c(106, 110, 102, 109),
+    ];
+    const dailyCandidates = scanPatternCandidates(candles, { context: { timeframe: 'D' } });
+    const daily = dailyCandidates
+      .find(p => p.name === 'ПИНЦЕТ (ВЕРХ)' && p.patternEndIdx === candles.length - 1);
+    const weeklyCandidates = scanPatternCandidates(candles, { context: { timeframe: 'W' } });
+    const weekly = weeklyCandidates
+      .find(p => p.name.startsWith('ПИНЦЕТ (ВЕРХ)') && p.patternEndIdx === candles.length - 1);
+
+    expect(daily).toBeDefined();
+    expect(hasTweezerBookSignificance(daily!, dailyCandidates, candles, 'D')).toBe(false);
+    expect(hasTweezerBookSignificance(weekly!, weeklyCandidates, candles, 'W')).toBe(true);
+  });
+
+  it('на дневном ТФ сохраняет значимость пинцета после длительного тренда', () => {
+    const candles = [
+      ...rally(65, 50, 2),
+      c(100, 110, 99, 105),
+      c(106, 110, 102, 109),
+    ];
+    const candidates = scanPatternCandidates(candles, { context: { timeframe: 'D' } });
+    const result = candidates
+      .find(p => p.name === 'ПИНЦЕТ (ВЕРХ)' && p.patternEndIdx === candles.length - 1);
+    expect(hasTweezerBookSignificance(result!, candidates, candles, 'D')).toBe(true);
   });
 });
 
@@ -529,5 +813,33 @@ describe('Advance block — убывание тел без дополнител�
     ];
     const d = PatternDetector.isAdvanceBlock(marginal);
     expect(d.found).toBe(true);
+  });
+});
+
+describe('Книжные описания новых моделей', () => {
+  it.each([
+    ['ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ', 'белая свеча', 'отменяет'],
+    ['ЗВЕЗДА ДОЖИ В ОСНОВАНИИ', 'чёрная свеча', 'отменяет'],
+    ['ТРИ ЗВЕЗДЫ НА ВЕРШИНЕ', 'редкое предупреждение', 'не самостоятельный торговый вход'],
+    ['ОСОБОЕ ОСНОВАНИЕ ТРИ РЕКИ', 'новым минимумом', 'маленькая белая'],
+    ['ТРИ БУДДЫ (ВЕРШИНА)', 'Центральная вершина', 'правого плеча'],
+    ['ПЕРЕВЁРНУТАЯ МОДЕЛЬ ТРИ БУДДЫ', 'Центральная впадина', 'правого плеча'],
+    ['ДВЕ ЧЁРНЫЕ РАЗРЫВАЮЩИЕ СВЕЧИ', 'нисходящего окна', 'продолжение спада'],
+    ['ТРИ ОКНА ВВЕРХ', 'зрелости движения', 'закрытия через последнее окно'],
+    ['РЕКОРДНЫЕ МАКСИМУМЫ: 8', '8–10', 'не является сигналом'],
+    ['ПОЛОГАЯ ВЕРШИНА', 'Дуга из маленьких тел', 'окно вниз'],
+    ['ОСНОВАНИЕ СКОВОРОДА', 'Дуга из маленьких тел', 'непрерывный вариант'],
+    ['РАЗРЫВАЮЩИЙ ДОЖИ ВНИЗ', 'подтверждения следующей сессии', 'отменить продажу'],
+    ['СКАТИВШАЯСЯ ЗВЕЗДА ДОЖИ', 'следующая чёрная', 'ещё один разрыв вниз'],
+    ['ТОЛЧОК (БЫЧИЙ)', 'во время роста', 'не медвежья модель'],
+  ])('%s: описание отражает книжную механику', (name, first, second) => {
+    const story = patternStory(name);
+    expect(story).toContain(first);
+    expect(story).toContain(second);
+    expect(story).not.toContain('Модель предупреждает о вероятном завершении');
+  });
+
+  it('бычий толчок не наследует описание продолжения спада', () => {
+    expect(patternStory('ТОЛЧОК (БЫЧИЙ)')).not.toContain('медведи сохраняют контроль');
   });
 });

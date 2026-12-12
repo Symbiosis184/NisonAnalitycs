@@ -51,6 +51,8 @@ export interface PatternDetection {
   name: string;
   /** Фактический размер переменной формации; иначе используется реестр ID. */
   formationSize?: number;
+  /** Бар фактического завершения/подтверждения, если он предшествует текущему сканированию. */
+  endIndex?: number;
 }
 const DEFAULT_PATTERN_CONTEXT: Required<PatternContext> = { timeframe: 'D', market: 'crypto' };
 function patternContext(context?: PatternContext): Required<PatternContext> {
@@ -356,13 +358,13 @@ export class PatternDetector {
   }
 
   /**
-   * ИСПРАВЛЕНО (гл. 4, рис. 4.8–4.9 ЯС): у несовершенного молота нижняя
-   * тень короче двух тел, но не меньше одного тела.
+   * ЯС, рис. 4.9: нижняя тень может не достигать двух тел. Книга не задаёт
+   * искусственную нижнюю границу в одно тело, но заметная нижняя тень нужна.
    */
   static isImperfectHammer(candle: Candle, prevCandles: Candle[], context?: PatternContext): PatternDetection {
     if (candle.totalRange === 0) return { found: false, name: '' };
     if (candle.body > candle.totalRange * 0.5) return { found: false, name: '' };
-    if (candle.lowerWick < candle.body) return { found: false, name: '' };
+    if (candle.lowerWick <= 0) return { found: false, name: '' };
     if (candle.lowerWick >= candle.body * 2) return { found: false, name: '' }; // иначе это обычный молот
     if (candle.close < (candle.high + candle.low) / 2) return { found: false, name: '' };
     if (!this.atLocalLow(candle, prevCandles)) return { found: false, name: '' };
@@ -466,7 +468,8 @@ export class PatternDetector {
 
   static isBullishEngulfing(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
     if (!(c1.isBearish || c1.isDoji)) return { found: false, name: '' };
-    if (!c2.isBullish || !c2.isEngulfing(c1)) return { found: false, name: '' };
+    const allowStockSharedBoundary = patternContext(context).market === 'stocks';
+    if (!c2.isBullish || !c2.isEngulfing(c1, allowStockSharedBoundary)) return { found: false, name: '' };
     if (!this.precededByReversalDecline(prev)) return { found: false, name: '' };
 
     let name = 'БЫЧЬЕ ПОГЛОЩЕНИЕ';
@@ -478,7 +481,8 @@ export class PatternDetector {
 
   static isBearishEngulfing(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
     if (!(c1.isBullish || c1.isDoji)) return { found: false, name: '' };
-    if (!c2.isBearish || !c2.isEngulfing(c1)) return { found: false, name: '' };
+    const allowStockSharedBoundary = patternContext(context).market === 'stocks';
+    if (!c2.isBearish || !c2.isEngulfing(c1, allowStockSharedBoundary)) return { found: false, name: '' };
     if (!this.precededByReversalRally(prev)) return { found: false, name: '' };
 
     let name = 'МЕДВЕЖЬЕ ПОГЛОЩЕНИЕ';
@@ -498,13 +502,13 @@ export class PatternDetector {
     if (!this.precededByReversalRally(prev)) return { found: false, name: '' };
     if (c2.close >= c1.bodyMid || c2.close <= c1.open) return { found: false, name: '' };
 
-    // ЯС гл. 4 и глоссарий: на акциях чёрная свеча открывается ВЫШЕ
-    // максимума первой белой. На непрерывном крипторынке вместо обязательного
-    // разрыва допускается открытие у предыдущего закрытия с проектным допуском.
+    // ЗГ, рис. 3.19: на акциях достаточно открытия выше предыдущего close;
+    // открытие выше high — более сильный, но необязательный вариант. На крипте
+    // сохраняется непрерывный аналог с явно проектным допуском.
     const market = patternContext(context).market;
     const tol = this.adaptiveTol([...prev.slice(-20), c1], 0.15);
     const openIsValid = market === 'stocks'
-      ? c2.open > c1.high
+      ? c2.open > c1.close
       : c2.open >= c1.close - tol;
     if (!openIsValid) return { found: false, name: '' };
 
@@ -524,13 +528,12 @@ export class PatternDetector {
     if (!this.precededByReversalDecline(prev)) return { found: false, name: '' };
     if (c2.close <= c1.bodyMid || c2.close >= c1.open) return { found: false, name: '' };
 
-    // ЯС гл. 4: на акциях вторая свеча открывается ниже предыдущего тела;
-    // вариант открытия ниже минимума усиливает модель, но не обязателен.
-    // Для крипты сохраняется непрерывный аналог у предыдущего закрытия.
+    // ЯС гл. 4: на акциях вторая свеча открывается ниже минимума предыдущей
+    // сессии. Для крипты сохраняется непрерывный аналог у предыдущего закрытия.
     const market = patternContext(context).market;
     const tol = this.adaptiveTol([...prev.slice(-20), c1], 0.15);
     const openIsValid = market === 'stocks'
-      ? c2.open < c1.close
+      ? c2.open < c1.low
       : c2.open <= c1.close + tol;
     if (!openIsValid) return { found: false, name: '' };
 
@@ -565,58 +568,266 @@ export class PatternDetector {
    * ИСПРАВЛЕНО (гл. 5 ЯС): гэп третьей свечи не обязателен — «второй гэп
    * возникает редко и не влияет на силу сигнала». Оставлен как усилитель.
    */
+  static isGappingDoji(c1: Candle, c2: Candle, prev: Candle[], context: PatternContext = {}): PatternDetection {
+    if (!c2.isDoji) return { found: false, name: '' };
+    const market = context.market ?? 'crypto';
+    const tol = this.adaptiveTol([c1, c2]);
+    if (this.precededByDecline(prev)) {
+      const separated = market === 'stocks' ? c2.high < c1.low : c2.high <= c1.low + tol;
+      if (separated) return { found: true, name: 'РАЗРЫВАЮЩИЙ ДОЖИ ВНИЗ', formationSize: 2 };
+    }
+    // ЗГ: бычий аналог на растущем рынке Нисон допускает как собственное обобщение.
+    if (this.precededByRally(prev)) {
+      const separated = market === 'stocks' ? c2.low > c1.high : c2.low >= c1.high - tol;
+      if (separated) return { found: true, name: 'РАЗРЫВАЮЩИЙ ДОЖИ ВВЕРХ', formationSize: 2 };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isTwoBlackGapping(candles: Candle[], context: PatternContext = {}): PatternDetection {
+    if (candles.length < 6) return { found: false, name: '' };
+    const [c0, c1, c2] = candles.slice(-3);
+    const prev = candles.slice(0, -3);
+    if (!this.precededByRally(prev) || !c1.isBearish || !c2.isBearish) return { found: false, name: '' };
+    const tol = this.adaptiveTol([c0, c1, c2]);
+    const brokenDown = (context.market ?? 'crypto') === 'stocks'
+      ? c1.high < c0.low
+      : c1.close < c0.low + tol;
+    return brokenDown
+      ? { found: true, name: 'ДВЕ ЧЁРНЫЕ РАЗРЫВАЮЩИЕ СВЕЧИ', formationSize: 3 }
+      : { found: false, name: '' };
+  }
+
+  static isCollapsingDojiStar(candles: Candle[], context: PatternContext = {}): PatternDetection {
+    if (candles.length < 6) return { found: false, name: '' };
+    const [c1, c2, c3] = candles.slice(-3);
+    const prev = candles.slice(0, -3);
+    if (!this.precededByRally(prev) || !c1.isBullish || !c2.isDoji || !c3.isBearish) {
+      return { found: false, name: '' };
+    }
+    const market = context.market ?? 'crypto';
+    const tol = this.adaptiveTol([c1, c2, c3]);
+    const firstDrop = market === 'stocks' ? c2.high < c1.low : c2.bodyTop <= c1.bodyBottom + tol;
+    const secondDrop = market === 'stocks' ? c3.high < c2.low : c3.bodyTop <= c2.bodyBottom + tol;
+    return firstDrop && secondDrop
+      ? { found: true, name: 'СКАТИВШАЯСЯ ЗВЕЗДА ДОЖИ', formationSize: 3 }
+      : { found: false, name: '' };
+  }
+
+  static isThreeWindows(candles: Candle[], context: PatternContext = {}): PatternDetection {
+    if ((context.market ?? 'crypto') !== 'stocks' || candles.length < 4) return { found: false, name: '' };
+    const gaps: Array<{ index: number; direction: 'up' | 'down' }> = [];
+    for (let i = 1; i < candles.length; i++) {
+      if (candles[i].low > candles[i - 1].high) gaps.push({ index: i, direction: 'up' });
+      else if (candles[i].high < candles[i - 1].low) gaps.push({ index: i, direction: 'down' });
+    }
+    const last = gaps[gaps.length - 1];
+    if (!last || last.index !== candles.length - 1) return { found: false, name: '' };
+    const chain = gaps.slice(-3);
+    if (chain.length < 3 || !chain.every(gap => gap.direction === last.direction)) {
+      return { found: false, name: '' };
+    }
+    return {
+      found: true,
+      name: last.direction === 'up' ? 'ТРИ ОКНА ВВЕРХ' : 'ТРИ ОКНА ВНИЗ',
+      formationSize: last.index - chain[0].index + 2,
+    };
+  }
+
+  static isRecordSessions(candles: Candle[]): PatternDetection {
+    if (candles.length < 9) return { found: false, name: '' };
+    const start = Math.max(1, candles.length - 40);
+    let highs = 0; let lows = 0; let highPause = 0; let lowPause = 0;
+    let recordHigh = candles[start - 1].high; let recordLow = candles[start - 1].low;
+    let firstHigh = -1; let firstLow = -1;
+    for (let i = start; i < candles.length; i++) {
+      const candle = candles[i];
+      if (candle.high > recordHigh) {
+        if (highs === 0) firstHigh = i;
+        highs++; highPause = 0; recordHigh = candle.high;
+      } else if (++highPause > 3) {
+        highs = 0; highPause = 0; firstHigh = -1; recordHigh = candle.high;
+      }
+      if (candle.low < recordLow) {
+        if (lows === 0) firstLow = i;
+        lows++; lowPause = 0; recordLow = candle.low;
+      } else if (++lowPause > 3) {
+        lows = 0; lowPause = 0; firstLow = -1; recordLow = candle.low;
+      }
+    }
+    const last = candles[candles.length - 1];
+    if (highs >= 8 && last.high >= recordHigh && firstHigh >= 0) {
+      return { found: true, name: `РЕКОРДНЫЕ МАКСИМУМЫ: ${highs}`, formationSize: candles.length - firstHigh };
+    }
+    if (lows >= 8 && last.low <= recordLow && firstLow >= 0) {
+      return { found: true, name: `РЕКОРДНЫЕ МИНИМУМЫ: ${lows}`, formationSize: candles.length - firstLow };
+    }
+    return { found: false, name: '' };
+  }
+
+  private static isRoundingFormation(
+    candles: Candle[], context: PatternContext, top: boolean,
+  ): PatternDetection {
+    if (candles.length < 8) return { found: false, name: '' };
+    const last = candles[candles.length - 1];
+    const market = context.market ?? 'crypto';
+    for (let arcLength = Math.min(10, candles.length - 1); arcLength >= 5; arcLength--) {
+      const firstIndex = candles.length - arcLength - 1;
+      const arc = candles.slice(firstIndex, -1);
+      const prior = candles.slice(0, firstIndex);
+      const win = prior.slice(-20);
+      if (top ? !this.precededByRally(prior) : !this.precededByDecline(prior)) continue;
+      if (!arc.every(candle => this.isSmallRelative(candle, win))) continue;
+      const closes = arc.map(candle => candle.close);
+      const extreme = top ? Math.max(...closes) : Math.min(...closes);
+      const extremeIndex = closes.indexOf(extreme);
+      if (extremeIndex <= 0 || extremeIndex >= arc.length - 1) continue;
+      const arcHigh = Math.max(...arc.map(candle => candle.high));
+      const arcLow = Math.min(...arc.map(candle => candle.low));
+      const gapConfirmed = market === 'stocks' && (top
+        ? last.high < arc[arc.length - 1].low
+        : last.low > arc[arc.length - 1].high);
+      // ЗГ/ЯС: на крипте и в показанном Нисоном почти-окне допустим сильный
+      // непрерывный выход за всю дугу; такой вариант не называется фактическим окном.
+      const continuousConfirmed = top
+        ? last.isBearish && this.isLongRelative(last, win) && last.close < arcLow
+        : last.isBullish && this.isLongRelative(last, win) && last.close > arcHigh;
+      if (!gapConfirmed && !continuousConfirmed) continue;
+      if (market === 'stocks' && top && !gapConfirmed) continue;
+      return {
+        found: true,
+        name: top ? 'ПОЛОГАЯ ВЕРШИНА' : 'ОСНОВАНИЕ СКОВОРОДА',
+        formationSize: arcLength + 1,
+      };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isDumplingTop(candles: Candle[], context: PatternContext = {}): PatternDetection {
+    return this.isRoundingFormation(candles, context, true);
+  }
+
+  static isFryPanBottom(candles: Candle[], context: PatternContext = {}): PatternDetection {
+    return this.isRoundingFormation(candles, context, false);
+  }
+
+  /** Отдельная звезда дожи: формация завершена, но разворот ждёт 1–2 сессии. */
+  static isDojiStar(c1: Candle, c2: Candle, prev: Candle[], context: PatternContext = {}): PatternDetection {
+    const market = context.market ?? 'crypto';
+    const win = prev.slice(-20);
+    if (!c2.isDoji || !this.isLongRelative(c1, win)) return { found: false, name: '' };
+    const tol = this.adaptiveTol([c1, c2]);
+    if (c1.isBullish && this.precededByRally(prev)) {
+      const separated = market === 'stocks'
+        ? c2.bodyBottom > c1.bodyTop
+        : c2.bodyBottom >= c1.bodyTop - tol;
+      if (separated) return { found: true, name: 'ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ', formationSize: 2 };
+    }
+    if (c1.isBearish && this.precededByDecline(prev)) {
+      const separated = market === 'stocks'
+        ? c2.bodyTop < c1.bodyBottom
+        : c2.bodyTop <= c1.bodyBottom + tol;
+      if (separated) return { found: true, name: 'ЗВЕЗДА ДОЖИ В ОСНОВАНИИ', formationSize: 2 };
+    }
+    return { found: false, name: '' };
+  }
+
+  /** Три дожи, средняя из которых — звезда; направленное предупреждение, не вход. */
+  static isTriStar(candles: Candle[], context: PatternContext = {}): PatternDetection {
+    if (candles.length < 6) return { found: false, name: '' };
+    const [c1, c2, c3] = candles.slice(-3);
+    const prev = candles.slice(0, -3);
+    if (![c1, c2, c3].every(c => c.isDoji)) return { found: false, name: '' };
+    const market = context.market ?? 'crypto';
+    const tol = this.adaptiveTol([c1, c2, c3]);
+    if (this.precededByRally(prev)) {
+      const star = market === 'stocks'
+        ? c2.bodyBottom > c1.bodyTop && c2.bodyBottom > c3.bodyTop
+        : c2.bodyBottom >= Math.max(c1.bodyTop, c3.bodyTop) - tol;
+      if (star) return { found: true, name: 'ТРИ ЗВЕЗДЫ НА ВЕРШИНЕ', formationSize: 3 };
+    }
+    if (this.precededByDecline(prev)) {
+      const star = market === 'stocks'
+        ? c2.bodyTop < c1.bodyBottom && c2.bodyTop < c3.bodyBottom
+        : c2.bodyTop <= Math.min(c1.bodyBottom, c3.bodyBottom) + tol;
+      if (star) return { found: true, name: 'ТРИ ЗВЕЗДЫ В ОСНОВАНИИ', formationSize: 3 };
+    }
+    return { found: false, name: '' };
+  }
+
+  static isUniqueThreeRiverBottom(candles: Candle[]): PatternDetection {
+    if (candles.length < 6) return { found: false, name: '' };
+    const [c1, c2, c3] = candles.slice(-3);
+    const prev = candles.slice(0, -3);
+    if (!this.precededByDecline(prev)) return { found: false, name: '' };
+    if (!(c1.isBearish && this.isLongRelative(c1, prev.slice(-20)))) return { found: false, name: '' };
+    // Вторая чёрная молотообразная свеча обновляет минимум, но закрывается выше первой.
+    if (!(c2.isBearish && c2.low < c1.low && c2.close > c1.close && c2.lowerWick > c2.body)) {
+      return { found: false, name: '' };
+    }
+    // Третья — очень маленькая белая; книжного обязательного окна здесь нет.
+    if (!(c3.isBullish && this.isSmallRelative(c3, candles.slice(-23, -1)))) {
+      return { found: false, name: '' };
+    }
+    return { found: true, name: 'ОСОБОЕ ОСНОВАНИЕ ТРИ РЕКИ', formationSize: 3 };
+  }
+
   static isMorningStar(candles: Candle[], context?: PatternContext): PatternDetection {
     if (candles.length < 3) return { found: false, name: '' };
-    const c1 = candles[candles.length - 3];
-    const c2 = candles[candles.length - 2];
     const c3 = candles[candles.length - 1];
-    const winMS = this.relWindow(candles, candles.length - 3);
-    if (!this.precededByDecline(candles.slice(0, -3))) return { found: false, name: '' };
-    if (!(c1.isBearish && this.isLongRelative(c1, winMS))) return { found: false, name: '' };
-    if (!this.isSmallRelative(c2, winMS)) return { found: false, name: '' };
-    if (!(c3.isBullish && this.isLongRelative(c3, winMS))) return { found: false, name: '' };
-    if (c3.close <= c1.bodyMid) return { found: false, name: '' };
-
     const market = patternContext(context).market;
-    const gapTol = this.adaptiveTol(candles.slice(0, -3), 0.15);
-    // Первый разрыв звезды задаётся между ТЕЛАМИ; тени пересекаться могут.
-    // Второй разрыв после малой свечи необязателен и ниже лишь маркируется.
-    const separatedBody = market === 'stocks'
-      ? c2.bodyTop < c1.bodyBottom
-      : c2.bodyTop <= c1.bodyBottom + gapTol;
-    if (!separatedBody) return { found: false, name: '' };
+    // ЯС гл. 5: звёздная часть может состоять из нескольких маленьких свечей.
+    for (let smallCount = Math.min(3, candles.length - 2); smallCount >= 1; smallCount--) {
+      const firstIndex = candles.length - smallCount - 2;
+      const c1 = candles[firstIndex];
+      const stars = candles.slice(firstIndex + 1, -1);
+      const prior = candles.slice(0, firstIndex);
+      const winMS = this.relWindow(candles, firstIndex);
+      if (!this.precededByDecline(prior)) continue;
+      if (!(c1.isBearish && this.isLongRelative(c1, winMS))) continue;
+      if (!stars.every(star => this.isSmallRelative(star, winMS))) continue;
+      if (!(c3.isBullish && this.isLongRelative(c3, winMS)) || c3.close <= c1.bodyMid) continue;
+      const gapTol = this.adaptiveTol(prior, 0.15);
+      const separated = market === 'stocks'
+        ? stars.every(star => star.bodyTop < c1.bodyBottom)
+        : stars.every(star => star.bodyTop <= c1.bodyBottom + gapTol);
+      if (!separated) continue;
 
-    let name = c2.isDoji ? 'УТРЕННЯЯ ДОДЖИ-ЗВЕЗДА' : 'УТРЕННЯЯ ЗВЕЗДА';
-    if (c2.high < c1.bodyBottom) name += ' (ГЭП ВНИЗ)';
-    if (c3.open > c2.bodyTop) name += ' (ГЭП ВВЕРХ)';
-    if (VolumeAnalyzer.isHighVolume(c3, candles.slice(0, -1), 1.3)) name += ' (ОБЪЁМ)';
-    return { found: true, name };
+      let name = smallCount === 1 && stars[0].isDoji ? 'УТРЕННЯЯ ДОДЖИ-ЗВЕЗДА' : 'УТРЕННЯЯ ЗВЕЗДА';
+      if (stars[0].high < c1.bodyBottom) name += ' (ГЭП ВНИЗ)';
+      if (c3.open > stars[stars.length - 1].bodyTop) name += ' (ГЭП ВВЕРХ)';
+      if (VolumeAnalyzer.isHighVolume(c3, candles.slice(0, -1), 1.3)) name += ' (ОБЪЁМ)';
+      return { found: true, name, formationSize: smallCount + 2 };
+    }
+    return { found: false, name: '' };
   }
 
   static isEveningStar(candles: Candle[], context?: PatternContext): PatternDetection {
     if (candles.length < 3) return { found: false, name: '' };
-    const c1 = candles[candles.length - 3];
-    const c2 = candles[candles.length - 2];
     const c3 = candles[candles.length - 1];
-    const winES = this.relWindow(candles, candles.length - 3);
-    if (!this.precededByRally(candles.slice(0, -3))) return { found: false, name: '' };
-    if (!(c1.isBullish && this.isLongRelative(c1, winES))) return { found: false, name: '' };
-    if (!this.isSmallRelative(c2, winES)) return { found: false, name: '' };
-    if (!(c3.isBearish && this.isLongRelative(c3, winES))) return { found: false, name: '' };
-    if (c3.close >= c1.bodyMid) return { found: false, name: '' };
-
     const market = patternContext(context).market;
-    const gapTol = this.adaptiveTol(candles.slice(0, -3), 0.15);
-    const separatedBody = market === 'stocks'
-      ? c2.bodyBottom > c1.bodyTop
-      : c2.bodyBottom >= c1.bodyTop - gapTol;
-    if (!separatedBody) return { found: false, name: '' };
+    for (let smallCount = Math.min(3, candles.length - 2); smallCount >= 1; smallCount--) {
+      const firstIndex = candles.length - smallCount - 2;
+      const c1 = candles[firstIndex];
+      const stars = candles.slice(firstIndex + 1, -1);
+      const prior = candles.slice(0, firstIndex);
+      const winES = this.relWindow(candles, firstIndex);
+      if (!this.precededByRally(prior)) continue;
+      if (!(c1.isBullish && this.isLongRelative(c1, winES))) continue;
+      if (!stars.every(star => this.isSmallRelative(star, winES))) continue;
+      // ЗГ, рис. 3.67: маленькое третье тело допустимо при глубоком проникновении.
+      if (!c3.isBearish || c3.close >= c1.bodyMid) continue;
+      const gapTol = this.adaptiveTol(prior, 0.15);
+      // На акциях тела могут пересекаться; на крипте — непрерывный аналог без окна.
+      if (market === 'crypto' && stars.some(star => star.bodyBottom < c1.bodyTop - gapTol)) continue;
 
-    let name = c2.isDoji ? 'ВЕЧЕРНЯЯ ДОДЖИ-ЗВЕЗДА' : 'ВЕЧЕРНЯЯ ЗВЕЗДА';
-    if (c2.low > c1.bodyTop) name += ' (ГЭП ВВЕРХ)';
-    if (c3.open < c2.bodyBottom) name += ' (ГЭП ВНИЗ)';
-    if (VolumeAnalyzer.isHighVolume(c3, candles.slice(0, -1), 1.3)) name += ' (ОБЪЁМ)';
-    return { found: true, name };
+      let name = smallCount === 1 && stars[0].isDoji ? 'ВЕЧЕРНЯЯ ДОДЖИ-ЗВЕЗДА' : 'ВЕЧЕРНЯЯ ЗВЕЗДА';
+      if (stars[0].low > c1.bodyTop) name += ' (ГЭП ВВЕРХ)';
+      if (c3.open < stars[stars.length - 1].bodyBottom) name += ' (ГЭП ВНИЗ)';
+      if (VolumeAnalyzer.isHighVolume(c3, candles.slice(0, -1), 1.3)) name += ' (ОБЪЁМ)';
+      return { found: true, name, formationSize: smallCount + 2 };
+    }
+    return { found: false, name: '' };
   }
 
   // ─── гл. 6–7 ЯС: ТРИ СОЛДАТА / ВОРОНЫ / ОСЛАБЛЕННЫЕ ФОРМЫ ────────────
@@ -733,7 +944,7 @@ export class PatternDetector {
     const baseWindow = candles.slice(-21, -1);
     const base = Math.min(...baseWindow.map(c => c.low));
 
-    if (!(last.low < base && last.close > base && last.close > last.open)) {
+    if (!(last.low < base && last.close > base)) {
       return { found: false, name: '' };
     }
     // Проверка боковика: диапазон последних 20 свечей не превышает 5×ATR.
@@ -752,7 +963,7 @@ export class PatternDetector {
     const topWindow = candles.slice(-21, -1);
     const top = Math.max(...topWindow.map(c => c.high));
 
-    if (!(last.high > top && last.close < top && last.close < last.open)) {
+    if (!(last.high > top && last.close < top)) {
       return { found: false, name: '' };
     }
     const hi = Math.max(...topWindow.map(c => c.high));
@@ -785,19 +996,36 @@ export class PatternDetector {
     return { found: false, name: '' };
   }
 
-  static isTweezerBottom(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
+  static isTweezerBottom(
+    c1: Candle,
+    c2: Candle,
+    prev: Candle[],
+    context?: PatternContext,
+    intermediate: Candle[] = [],
+  ): PatternDetection {
     // Пинцет определяется повторным экстремумом; цвета и типы тел могут различаться.
     const tolB = Math.max(c1.low * 0.001, ((c1.totalRange + c2.totalRange) / 2) * 0.15);
     if (Math.abs(c1.low - c2.low) > tolB) return { found: false, name: '' };
+    // ЯС гл. 6: повторный тест минимума, а не возврат к нему после уже
+    // состоявшегося пробоя. Экстремум промежуточной свечи в пределах того же
+    // численного допуска считается дополнительной свечой того же пинцета.
+    if (intermediate.some(candle => candle.low < c1.low - tolB)) return { found: false, name: '' };
     if (!this.precededByReversalDecline(prev)) return { found: false, name: '' };
     const name = ZoneVoter.isNearSupport(c2.low, prev, 0.01, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))
       ? 'ПИНЦЕТ (НИЗ) (У ПОДДЕРЖКИ)' : 'ПИНЦЕТ (НИЗ)';
     return { found: true, name };
   }
 
-  static isTweezerTop(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
+  static isTweezerTop(
+    c1: Candle,
+    c2: Candle,
+    prev: Candle[],
+    context?: PatternContext,
+    intermediate: Candle[] = [],
+  ): PatternDetection {
     const tolT = Math.max(c1.high * 0.001, ((c1.totalRange + c2.totalRange) / 2) * 0.15);
     if (Math.abs(c1.high - c2.high) > tolT) return { found: false, name: '' };
+    if (intermediate.some(candle => candle.high > c1.high + tolT)) return { found: false, name: '' };
     if (!this.precededByReversalRally(prev)) return { found: false, name: '' };
     const name = ZoneVoter.isNearResistance(c2.high, prev, 0.01, timeframeKey(patternContext(context).timeframe), undefined, zoneMarket(context))
       ? 'ПИНЦЕТ (ВЕРХ) (У СОПРОТИВЛЕНИЯ)' : 'ПИНЦЕТ (ВЕРХ)';
@@ -889,7 +1117,9 @@ export class PatternDetector {
    * продолжения спада, не бычьи.
    */
   static isNeckFamily(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
-    if (!this.precededByDecline(prev)) return { found: false, name: '' };
+    const declining = this.precededByDecline(prev);
+    const rallying = this.precededByRally(prev);
+    if (!declining && !rallying) return { found: false, name: '' };
     if (!(c1.isBearish && c1.isLongCandle)) return { found: false, name: '' };
     // ИСПРАВЛЕНО (#B1): прежний гейт `c2.open >= c1.low` требовал открытия белой
     // НИЖЕ минимума чёрной. Так как low₁ ≤ close₁ по определению свечи, а на
@@ -943,7 +1173,7 @@ export class PatternDetector {
     // ВЫШЕ ЦЕНЫ ЗАКРЫТИЯ предыдущего дня. Проверка идёт от более низкого
     // уровня (минимум) к более высокому (закрытие), чтобы закрытие у самого
     // минимума не классифицировалось как «на шее».
-    if (smallWhite && Math.abs(c2.close - c1.low) <= tol) {
+    if (declining && smallWhite && Math.abs(c2.close - c1.low) <= tol) {
       return { found: true, name: 'НИЖЕ ШЕИ' };
     }
     // Гл. 4: «чуть выше цены закрытия» — верхняя граница окна close₁ + 2·tol,
@@ -972,11 +1202,15 @@ export class PatternDetector {
     // приоритет над толчком в пересечении (close₁, close₁+2·tol] (толчок
     // отличается от «на шее» только размером тела). Затем — явный толчок
     // (крупное тело) и остаточный случай толчка с малым телом вне окна шеи.
-    if (onNeck) {
+    if (declining && onNeck) {
       return { found: true, name: 'НА ШЕЕ' };
     }
-    if (thrust) {
+    if (thrust && declining) {
       return { found: true, name: 'ТОЛЧОК' };
+    }
+    // Глоссарий ЯС: та же геометрия в период роста — бычий сигнал.
+    if (thrust && rallying) {
+      return { found: true, name: 'ТОЛЧОК (БЫЧИЙ)' };
     }
     return { found: false, name: '' };
   }
@@ -1051,31 +1285,51 @@ export class PatternDetector {
     return { found: false, name: '' };
   }
 
-  static isThreeMountains(candles: Candle[]): PatternDetection {
+  /** Медвежий свечной индикатор именно на последней горе, а не любой чёрный бар позже. */
+  private static hasBearishPeakConfirmation(
+    candles: Candle[], peakIndex: number, context?: PatternContext,
+  ): boolean {
+    const candle = candles[peakIndex];
+    if (!candle) return false;
+    if (this.classifyDoji(candle).found) return true;
+    const prior = candles.slice(0, peakIndex);
+    if (this.isShootingStar(candle, prior, context).found) return true;
+    if (peakIndex >= 1) {
+      const previous = candles[peakIndex - 1];
+      const beforePair = candles.slice(0, peakIndex - 1);
+      if (this.isBearishEngulfing(previous, candle, beforePair, context).found) return true;
+      if (this.isDarkCloudCover(previous, candle, beforePair, context).found) return true;
+      if (this.isHarami(previous, candle, beforePair).name === 'МЕДВЕЖИЙ ХАРАМИ') return true;
+      if (this.isHaramiCross(previous, candle, beforePair).name === 'МЕДВЕЖИЙ ХАРАМИ-КРЕСТ') return true;
+    }
+    return peakIndex >= 2 && this.isEveningStar(candles.slice(0, peakIndex + 1), context).found;
+  }
+
+  static isThreeMountains(candles: Candle[], context?: PatternContext): PatternDetection {
     if (candles.length < 12) return { found: false, name: '' };
     const offset = Math.max(0, candles.length - 40);
     const seg = candles.slice(offset);
     const peaks = findSwings(seg, seg.length, 2).filter((s) => s.type === 'high').slice(-3);
     if (peaks.length < 3) return { found: false, name: '' };
+    const [first, second, third] = peaks;
     const top = Math.max(...peaks.map((p) => p.level));
     const alignTol = Math.max(top * 0.001,
       (seg.reduce((a, c) => a + c.totalRange, 0) / seg.length) * 0.3);
-    if (!peaks.every((p) => Math.abs(p.level - top) <= alignTol)) return { found: false, name: '' };
+    const aligned = peaks.every((p) => Math.abs(p.level - top) <= alignTol);
+    const rising = first.level < second.level && second.level < third.level;
+    // Более высокая центральная гора — отдельная книжная модель «Три Будды».
+    const threeBuddha = second.level > first.level && second.level > third.level;
+    if (!aligned && !rising && !threeBuddha) return { found: false, name: '' };
 
-    const last = candles[candles.length - 1];
-    const previous = candles[candles.length - 2];
-    const lastIndex = candles.length - 1;
-    const thirdPeakIndex = offset + peaks[2].index;
-    // Последняя гора сама по себе не завершает модель: нужна отдельная
-    // медвежья свеча после неё. Закрытие ниже предыдущего минимума —
-    // воспроизводимая проектная формализация этого подтверждения.
-    if (lastIndex <= thirdPeakIndex || !last.isBearish || last.close >= previous.low) {
+    const thirdPeakIndex = offset + third.index;
+    if (!this.hasBearishPeakConfirmation(candles, thirdPeakIndex, context)) {
       return { found: false, name: '' };
     }
     return {
       found: true,
-      name: 'ТРИ ГОРЫ (ВЕРШИНА)',
-      formationSize: lastIndex - (offset + peaks[0].index) + 1,
+      name: threeBuddha ? 'ТРИ БУДДЫ (ВЕРШИНА)' : 'ТРИ ГОРЫ (ВЕРШИНА)',
+      formationSize: thirdPeakIndex - (offset + first.index) + 1,
+      endIndex: thirdPeakIndex,
     };
   }
 
@@ -1088,7 +1342,9 @@ export class PatternDetector {
     const bottom = Math.min(...troughs.map((t) => t.level));
     const alignTol = Math.max(bottom * 0.001,
       (seg.reduce((a, c) => a + c.totalRange, 0) / seg.length) * 0.3);
-    if (!troughs.every((t) => Math.abs(t.level - bottom) <= alignTol)) return { found: false, name: '' };
+    const aligned = troughs.every((t) => Math.abs(t.level - bottom) <= alignTol);
+    const invertedBuddha = troughs[1].level < troughs[0].level && troughs[1].level < troughs[2].level;
+    if (!aligned && !invertedBuddha) return { found: false, name: '' };
 
     const firstIndex = offset + troughs[0].index;
     const thirdIndex = offset + troughs[2].index;
@@ -1101,7 +1357,7 @@ export class PatternDetector {
     if (!last.isBullish || last.close <= intermediateTop) return { found: false, name: '' };
     return {
       found: true,
-      name: 'ТРИ РЕКИ (ОСНОВАНИЕ)',
+      name: invertedBuddha ? 'ПЕРЕВЁРНУТАЯ МОДЕЛЬ ТРИ БУДДЫ' : 'ТРИ РЕКИ (ОСНОВАНИЕ)',
       formationSize: lastIndex - firstIndex + 1,
     };
   }
@@ -1168,7 +1424,8 @@ export class PatternDetector {
    * ИСПРАВЛЕНО (гл. 6 ЯС): малые свечи — в пределах ДИАПАЗОНА первой свечи,
    * первая малая может быть выше тела (гэп вверх по глоссарию).
    */
-  static isMatHold(candles: Candle[]): PatternDetection {
+  static isMatHold(candles: Candle[], context?: PatternContext): PatternDetection {
+    const market = patternContext(context).market;
     // В книге допускаются две, три или четыре маленькие ЧЁРНЫЕ свечи.
     for (const smallCount of [4, 3, 2]) {
       const size = smallCount + 2;
@@ -1176,23 +1433,29 @@ export class PatternDetector {
       const c0 = candles[candles.length - size];
       const small = candles.slice(candles.length - size + 1, candles.length - 1);
       const last = candles[candles.length - 1];
-      // P2-1 (гл. «Построение свечей» ЯС): относительная длина тела первой и
-      // последней свечи (OR с абсолютной мерой — проектная эвристика).
       const winMH0 = this.relWindow(candles, candles.length - size);
       const winMHL = this.relWindow(candles, candles.length - 1);
       if (!(c0.isBullish && (this.isLongRelative(c0, winMH0) || c0.isLongCandle))) continue;
       if (!small.every(s => s.isBearish && s.body <= c0.body * 0.5)) continue;
       if (small.some(s => s.high > c0.high || s.low < c0.low)) continue;
+
+      const initialBodyGap = small[0].bodyBottom > c0.bodyTop;
+      // ЯС, рис. 6.34: на акциях первая чёрная свеча возникает с гэпом вверх.
+      // Для крипты это отдельный непрерывный аналог без обязательного разрыва.
+      if (market === 'stocks' && !initialBodyGap) continue;
+
+      const lastIsLong = this.isLongRelative(last, winMHL) || last.isLongCandle;
       const opensAboveLastSmall = last.open > small[small.length - 1].high;
       const closesAbovePause = last.close > Math.max(...small.map(s => s.high));
-      // ЯС гл. 6: достаточно гэпового открытия выше верхней тени последней
-      // чёрной ЛИБО закрытия выше максимума паузы; оба условия не обязательны.
-      if (!(last.isBullish &&
-        ((this.isLongRelative(last, winMHL) || last.isLongCandle) || opensAboveLastSmall) &&
-        (opensAboveLastSmall || closesAbovePause))) continue;
+      // Открытие выше тени либо закрытие выше паузы — два книжных завершения.
+      // На крипте это условие используется без обязательного окна между диапазонами.
+      const completionValid = (lastIsLong || opensAboveLastSmall) &&
+        (opensAboveLastSmall || closesAbovePause);
+      if (!(last.isBullish && completionValid)) continue;
       if (!this.precededByRally(candles.slice(0, -size))) continue;
       let name = 'УДЕРЖАНИЕ НА ТАТАМИ';
-      if (small[0].bodyBottom > c0.bodyTop) name += ' (ГЭП ВВЕРХ)';
+      if (market === 'stocks' && initialBodyGap) name += ' (ГЭП ВВЕРХ)';
+      if (market === 'crypto') name += ' (НЕПРЕРЫВНЫЙ АНАЛОГ)';
       return { found: true, name, formationSize: size };
     }
     return { found: false, name: '' };
@@ -1266,10 +1529,13 @@ export class PatternDetector {
     // перекрыть весь диапазон дожи противоположным закрытием.
     const cryptoBottom = c2.low <= c1.low && c3.close > c2.high;
     const cryptoTop = c2.high >= c1.high && c3.close < c2.low;
-    if (c1.isBearish && c3.isBullish && (market === 'stocks' ? stockBottom : cryptoBottom)) {
+    const prior = candles.slice(0, -3);
+    if (c1.isBearish && c3.isBullish &&
+      (market === 'stocks' ? stockBottom : cryptoBottom) && this.precededByDecline(prior)) {
       return { found: true, name: 'ПОКИНУТЫЙ МЛАДЕНЕЦ (НИЗ)' };
     }
-    if (c1.isBullish && c3.isBearish && (market === 'stocks' ? stockTop : cryptoTop)) {
+    if (c1.isBullish && c3.isBearish &&
+      (market === 'stocks' ? stockTop : cryptoTop) && this.precededByRally(prior)) {
       return { found: true, name: 'ПОКИНУТЫЙ МЛАДЕНЕЦ (ВЕРХ)' };
     }
     return { found: false, name: '' };

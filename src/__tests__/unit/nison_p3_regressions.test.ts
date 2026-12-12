@@ -19,13 +19,19 @@ describe('P3-1: candle.isDoji — нулевой диапазон (O=H=L=C) НЕ
   });
 });
 
-describe('P3-2: candle.isEngulfing — проектное ужесточение (строгие неравенства)', () => {
+describe('P3-2: candle.isEngulfing — строгие границы и книжное исключение для акций', () => {
   it('полное поглощение телом → true', () => {
     expect(cc(99, 104, 98, 103).isEngulfing(cc(100, 102, 100.5, 101))).toBe(true);
   });
-  it('равенство границ тел — НЕ поглощение (зафиксированное ограничение реализации)', () => {
-    // bodyTop совпадает: max(101,102)=102 === max(100,102)=102 → строгое > нарушено
+  it('равенство границы без разрешённого stock-варианта → false', () => {
     expect(cc(101, 103, 100.5, 102).isEngulfing(cc(100, 102, 99.5, 101))).toBe(false);
+  });
+  it('open второй = close первой на акциях → поглощение (ЗГ, рис. 3.31)', () => {
+    const first = cc(102, 102.2, 99.5, 100);
+    const second = cc(100, 104, 99.8, 103);
+    expect(second.open).toBe(first.close);
+    expect(second.isEngulfing(first, true)).toBe(true);
+    expect(second.isEngulfing(first)).toBe(false);
   });
 });
 

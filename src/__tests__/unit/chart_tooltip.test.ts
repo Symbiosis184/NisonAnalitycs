@@ -1,48 +1,47 @@
-/**
- * Регрессия: tooltip над стрелками паттернов.
- *
- * Исторические причины «tooltip не появляется»:
- *  1) hover-обработчик и плашка создавались только внутри блока «есть
- *     паттерны» — при перестройке графика слушатель мог не навешиваться;
- *  2) createSeriesMarkers вызывался повторно на той же серии, старое
- *     состояние маркеров умирало, а hover читал из него пустой список;
- *  3) time маркера (секунды) не совпадал с ключом поиска — entry === null.
- *
- * Тест проверяет контракт слоя данных: для каждого маркера время округлено
- * до целых секунд (совпадает с time свечей в lightweight-charts), а текст
- * плашки зашит в сам маркер (__tip) — hover берёт его из актуального
- * состояния setMarkers, без сверки по Map.
- */
 import { describe, it, expect } from 'vitest';
 
-interface P { name: string; type: 'bullish' | 'bearish' | 'neutral'; candleIndex: number; confidence: number; confirmed: boolean }
+interface P {
+  name: string;
+  type: 'bullish' | 'bearish' | 'neutral';
+  candleIndex: number;
+  confirmationIndex?: number | null;
+  confidence: number;
+  confirmed: boolean;
+  priceConfirmed?: boolean;
+  priceDirection?: 'bullish' | 'bearish';
+}
 interface C { time: number; open: number; high: number; low: number; close: number; volume: number }
 
-// Ровно та же сборка маркеров, что в CandlestickChart.tsx (effect-блок):
-// единый ключ/время = Math.round(candle.time / 1000).
+function direction(pattern: P): 'bullish' | 'bearish' | null {
+  if (pattern.priceDirection) return pattern.priceDirection;
+  return pattern.type === 'bullish' || pattern.type === 'bearish' ? pattern.type : null;
+}
+
+// Контракт данных CandlestickChart: candleIndex хранит конец формации, а время
+// маркера и tooltip определяются фактическим confirmationIndex.
 function buildMarkers(patterns: P[], candles: C[]) {
-  const valid = patterns.filter(p => p.candleIndex >= 0 && p.candleIndex < candles.length)
-    .sort((a, b) => b.confidence - a.confidence);
-  const byTime = new Map<string, { pattern: P; count: number }>();
+  const markerIndex = (p: P) => p.confirmationIndex ?? p.candleIndex;
+  const valid = patterns.filter(p => {
+    const i = markerIndex(p);
+    return p.confirmed && p.priceConfirmed === true && direction(p) !== null && i >= 0 && i < candles.length;
+  }).sort((a, b) => b.confidence - a.confidence);
+  const byTime = new Map<string, { pattern: P; count: number; names: string[] }>();
   for (const p of valid) {
-    const t = String(Math.round(candles[p.candleIndex].time / 1000));
+    const t = String(Math.floor(candles[markerIndex(p)].time / 1000));
     const prev = byTime.get(t);
-    if (prev) prev.count += 1; else byTime.set(t, { pattern: p, count: 1 });
+    if (prev) {
+      prev.count += 1;
+      prev.names.push(p.name);
+    } else {
+      byTime.set(t, { pattern: p, count: 1, names: [p.name] });
+    }
   }
-  return [...byTime.values()].map(({ pattern, count }) => {
-    const candle = candles[pattern.candleIndex];
-    const markerTime = Math.round(candle.time / 1000);
-    const raw = pattern.confidence;
-    const conf = raw > 0 && raw <= 1 ? raw * 100 : raw;
-    const pct = Math.round(Math.min(100, Math.max(0, conf)));
-    const pendingNote = pattern.confirmed ? '' : ' · ожидает подтверждения';
-    const suffix = count > 1 ? ` · ещё ${count - 1}` : '';
-    return {
-      time: markerTime,
-      position: pattern.type === 'bullish' ? 'belowBar' : 'aboveBar',
-      __tip: `${pattern.name} · ${pct}%${pendingNote}${suffix}`,
-    };
-  });
+  return [...byTime.entries()].map(([time, { pattern, count, names }]) => ({
+    time: Number(time),
+    position: direction(pattern) === 'bullish' ? 'belowBar' : 'aboveBar',
+    count,
+    __tip: names.join(' | '),
+  }));
 }
 
 const mkCandles = (n: number, startMs: number, stepMs: number): C[] =>
@@ -50,47 +49,46 @@ const mkCandles = (n: number, startMs: number, stepMs: number): C[] =>
     time: startMs + i * stepMs, open: 100, high: 101, low: 99, close: 100, volume: 10,
   }));
 
-describe('chart tooltip (маркеры паттернов)', () => {
-  it('время маркера кратно секундам и совпадает с временем свечи (без дробей)', () => {
-    // Дробное время бара (не кратно 1000 мс) — исторический триггер бага №3.
-    const candles = mkCandles(5, 1700000000500, 60000);
-    const markers = buildMarkers(
-      [{ name: 'МОЛОТ', type: 'bullish', candleIndex: 2, confidence: 78, confirmed: true }],
-      candles,
-    );
-    expect(markers).toHaveLength(1);
-    expect(Number.isInteger(markers[0].time)).toBe(true);
-    // Ключ hover-поиска — String(m.time); он обязан существовать как
-    // округление времени соответствующей свечи.
-    expect(String(markers[0].time)).toBe(String(Math.round(candles[2].time / 1000)));
-  });
+const directional = (overrides: Partial<P> = {}): P => ({
+  name: 'МОДЕЛЬ', type: 'bullish', candleIndex: 2, confidence: 78,
+  confirmed: true, priceConfirmed: true, priceDirection: 'bullish', ...overrides,
+});
 
-  it('текст tooltip зашит в маркер (__tip) — hover не зависит от внешних Map', () => {
-    const candles = mkCandles(10, 1700000000000, 60000);
+describe('chart tooltip и фактический бар подтверждения', () => {
+  it('маркер ставится на confirmationIndex, а не задним числом на конец формации', () => {
+    const candles = mkCandles(6, 1700000000500, 60000);
     const markers = buildMarkers([
-      { name: 'ВЕЕР', type: 'bearish', candleIndex: 4, confidence: 0.65, confirmed: false },
+      directional({ name: 'ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ', type: 'bearish', priceDirection: 'bearish', candleIndex: 2, confirmationIndex: 4 }),
     ], candles);
-    expect(markers[0].__tip).toBe('ВЕЕР · 65% · ожидает подтверждения');
+    expect(markers).toHaveLength(1);
+    expect(markers[0].time).toBe(Math.floor(candles[4].time / 1000));
+    expect(markers[0].time).not.toBe(Math.floor(candles[2].time / 1000));
     expect(markers[0].position).toBe('aboveBar');
   });
 
-  it('несколько паттернов на одном баре — один маркер со счётчиком', () => {
-    const candles = mkCandles(10, 1700000000000, 60000);
-    const markers = buildMarkers([
-      { name: 'МОЛОТ', type: 'bullish', candleIndex: 3, confidence: 80, confirmed: true },
-      { name: 'ВЕЕР', type: 'bullish', candleIndex: 3, confidence: 60, confirmed: true },
-    ], candles);
-    expect(markers).toHaveLength(1);
-    expect(markers[0].__tip).toBe('МОЛОТ · 80% · ещё 1');
+  it('без отдельного подтверждения используется последняя свеча формации', () => {
+    const candles = mkCandles(5, 1700000000000, 60000);
+    const markers = buildMarkers([directional({ confirmationIndex: null })], candles);
+    expect(markers[0].time).toBe(Math.floor(candles[2].time / 1000));
   });
 
-  it('pending-паттерн на ПОСЛЕДНЕМ баре тоже получает маркер (стрелка видна → tooltip есть)', () => {
+  it('несколько моделей на одном confirmation bar дают одну стрелку и общий tooltip', () => {
     const candles = mkCandles(10, 1700000000000, 60000);
-    const markers = buildMarkers(
-      [{ name: 'ПОГЛОЩЕНИЕ', type: 'bullish', candleIndex: candles.length - 1, confidence: 72, confirmed: false }],
-      candles,
-    );
+    const markers = buildMarkers([
+      directional({ name: 'МОДЕЛЬ A', candleIndex: 2, confirmationIndex: 4, confidence: 80 }),
+      directional({ name: 'МОДЕЛЬ B', candleIndex: 3, confirmationIndex: 4, confidence: 60 }),
+    ], candles);
     expect(markers).toHaveLength(1);
-    expect(markers[0].__tip).toContain('ожидает подтверждения');
+    expect(markers[0].count).toBe(2);
+    expect(markers[0].__tip).toBe('МОДЕЛЬ A | МОДЕЛЬ B');
+  });
+
+  it('pending и нейтральный дожи самостоятельной стрелки не получают', () => {
+    const candles = mkCandles(5, 1700000000000, 60000);
+    const markers = buildMarkers([
+      directional({ confirmed: false, priceConfirmed: false, confirmationIndex: null }),
+      directional({ name: 'ДОДЖИ', type: 'neutral', priceDirection: undefined, priceConfirmed: false }),
+    ], candles);
+    expect(markers).toHaveLength(0);
   });
 });

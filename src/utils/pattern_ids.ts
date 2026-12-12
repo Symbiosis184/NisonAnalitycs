@@ -11,10 +11,13 @@ export type PatternId =
   // гл. 5 ЯС: звёзды
   | 'MORNING_STAR' | 'EVENING_STAR'
   | 'MORNING_DOJI_STAR' | 'EVENING_DOJI_STAR'
+  | 'DOJI_STAR_TOP' | 'DOJI_STAR_BOTTOM' | 'TRI_STAR_TOP' | 'TRI_STAR_BOTTOM'
+  | 'GAPPING_DOJI_UP' | 'GAPPING_DOJI_DOWN' | 'COLLAPSING_DOJI_STAR'
   | 'ABANDONED_BABY_BOTTOM' | 'ABANDONED_BABY_TOP'
   // гл. 6 ЯС: прочие развороты
   | 'THREE_WHITE_SOLDIERS' | 'THREE_BLACK_CROWS' | 'THREE_IDENTICAL_CROWS'
   | 'TWO_CROWS' | 'THREE_MOUNTAINS' | 'THREE_RIVERS'
+  | 'UNIQUE_THREE_RIVER_BOTTOM' | 'THREE_BUDDHA_TOP' | 'INVERTED_THREE_BUDDHA'
   | 'TOWER_TOP' | 'TOWER_BOTTOM' | 'LADDER_BOTTOM'
   | 'BULL_HARAMI' | 'BEAR_HARAMI' | 'BULL_HARAMI_CROSS' | 'BEAR_HARAMI_CROSS'
   | 'TWEEZER_BOTTOM' | 'TWEEZER_TOP'
@@ -27,8 +30,11 @@ export type PatternId =
   | 'RISE_THREE_METHODS' | 'FALL_THREE_METHODS' | 'TATAMI'
   | 'SIDE_BY_SIDE_GAP' | 'SIDE_BY_SIDE_GAP_DOWN'
   | 'TASUKI_UP_GAP' | 'TASUKI_DOWN_GAP'
-  | 'GAPPING_PLAY_HIGH' | 'GAPPING_PLAY_LOW'
-  | 'THRUSTING' | 'IN_NECK' | 'ON_NECK' | 'DOUBLE_THRUSTING_BULL'
+  | 'GAPPING_PLAY_HIGH' | 'GAPPING_PLAY_LOW' | 'TWO_BLACK_GAPPING'
+  | 'THREE_WINDOWS_UP' | 'THREE_WINDOWS_DOWN'
+  | 'DUMPLING_TOP' | 'FRY_PAN_BOTTOM'
+  | 'RECORD_SESSION_HIGHS' | 'RECORD_SESSION_LOWS'
+  | 'THRUSTING' | 'THRUSTING_BULL' | 'IN_NECK' | 'ON_NECK' | 'DOUBLE_THRUSTING_BULL'
   // гл. 7 ЯС: ослабленные формы (нейтральные предупреждения)
   | 'ADVANCE_BLOCK' | 'STALLED'
   // гл. 8 ЯС: дожи и высокая волна (нейтральные)
@@ -52,6 +58,23 @@ export const CANONICAL_PATTERN_NAMES: ReadonlyArray<[string, PatternId]> = [
   ['ПАДАЮЩАЯ ЗВЕЗДА', 'SHOOTING_STAR'],
   ['БЫЧЬЕ ПОГЛОЩЕНИЕ', 'BULLISH_ENGULFING'],
   ['МЕДВЕЖЬЕ ПОГЛОЩЕНИЕ', 'BEARISH_ENGULFING'],
+  ['СКАТИВШАЯСЯ ЗВЕЗДА ДОЖИ', 'COLLAPSING_DOJI_STAR'],
+  ['РАЗРЫВАЮЩИЙ ДОЖИ ВВЕРХ', 'GAPPING_DOJI_UP'],
+  ['РАЗРЫВАЮЩИЙ ДОЖИ ВНИЗ', 'GAPPING_DOJI_DOWN'],
+  ['ДВЕ ЧЁРНЫЕ РАЗРЫВАЮЩИЕ СВЕЧИ', 'TWO_BLACK_GAPPING'],
+  ['ТРИ ОКНА ВВЕРХ', 'THREE_WINDOWS_UP'],
+  ['ТРИ ОКНА ВНИЗ', 'THREE_WINDOWS_DOWN'],
+  ['ПОЛОГАЯ ВЕРШИНА', 'DUMPLING_TOP'],
+  ['ОСНОВАНИЕ СКОВОРОДА', 'FRY_PAN_BOTTOM'],
+  ['РЕКОРДНЫЕ МАКСИМУМЫ', 'RECORD_SESSION_HIGHS'],
+  ['РЕКОРДНЫЕ МИНИМУМЫ', 'RECORD_SESSION_LOWS'],
+  ['ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ', 'DOJI_STAR_TOP'],
+  ['ЗВЕЗДА ДОЖИ В ОСНОВАНИИ', 'DOJI_STAR_BOTTOM'],
+  ['ТРИ ЗВЕЗДЫ НА ВЕРШИНЕ', 'TRI_STAR_TOP'],
+  ['ТРИ ЗВЕЗДЫ В ОСНОВАНИИ', 'TRI_STAR_BOTTOM'],
+  ['ОСОБОЕ ОСНОВАНИЕ ТРИ РЕКИ', 'UNIQUE_THREE_RIVER_BOTTOM'],
+  ['ПЕРЕВЁРНУТАЯ МОДЕЛЬ ТРИ БУДДЫ', 'INVERTED_THREE_BUDDHA'],
+  ['ТРИ БУДДЫ (ВЕРШИНА)', 'THREE_BUDDHA_TOP'],
   ['УТРЕННЯЯ ДОДЖИ-ЗВЕЗДА', 'MORNING_DOJI_STAR'],
   ['ВЕЧЕРНЯЯ ДОДЖИ-ЗВЕЗДА', 'EVENING_DOJI_STAR'],
   ['УТРЕННЯЯ ЗВЕЗДА', 'MORNING_STAR'],
@@ -90,6 +113,7 @@ export const CANONICAL_PATTERN_NAMES: ReadonlyArray<[string, PatternId]> = [
   // «на шее» — in-neck (закрытие чуть выше её закрытия).
   ['НИЖЕ ШЕИ', 'ON_NECK'],
   ['НА ШЕЕ', 'IN_NECK'],
+  ['ТОЛЧОК (БЫЧИЙ)', 'THRUSTING_BULL'],
   ['ТОЛЧОК', 'THRUSTING'],
   ['ДВОЙНОЙ ТОЛЧОК (БЫЧИЙ)', 'DOUBLE_THRUSTING_BULL'],
   // ОТМЕНА ошибочного P0-3: downgap side-by-side white lines (гл. 7 ЯС,
@@ -153,9 +177,12 @@ export const REVERSAL_PATTERN_IDS: readonly PatternId[] = [
   'BULLISH_ENGULFING', 'BEARISH_ENGULFING',
   'DARK_CLOUD_COVER', 'PIERCING_PATTERN',
   'MORNING_STAR', 'EVENING_STAR', 'MORNING_DOJI_STAR', 'EVENING_DOJI_STAR',
+  'DOJI_STAR_TOP', 'DOJI_STAR_BOTTOM', 'TRI_STAR_TOP', 'TRI_STAR_BOTTOM',
+  'COLLAPSING_DOJI_STAR', 'DUMPLING_TOP', 'FRY_PAN_BOTTOM',
   'ABANDONED_BABY_BOTTOM', 'ABANDONED_BABY_TOP',
   'THREE_WHITE_SOLDIERS', 'THREE_BLACK_CROWS', 'THREE_IDENTICAL_CROWS',
   'TWO_CROWS', 'THREE_MOUNTAINS', 'THREE_RIVERS',
+  'UNIQUE_THREE_RIVER_BOTTOM', 'THREE_BUDDHA_TOP', 'INVERTED_THREE_BUDDHA',
   'TOWER_TOP', 'TOWER_BOTTOM',
   'BULL_HARAMI', 'BEAR_HARAMI', 'BULL_HARAMI_CROSS', 'BEAR_HARAMI_CROSS',
   'TWEEZER_BOTTOM', 'TWEEZER_TOP',
@@ -189,7 +216,8 @@ export function isDojiPatternName(patternName: string): boolean {
  * ЗГ гл. 3: последнее поглощение — закрытие за close второй свечи модели.
  */
 export const CONFIRMATION_REQUIRED_IDS: readonly PatternId[] = [
-  'INVERTED_HAMMER', 'HANGING_MAN', 'TWO_CROWS',
+  'INVERTED_HAMMER', 'HANGING_MAN', 'TWO_CROWS', 'DOJI_STAR_TOP', 'DOJI_STAR_BOTTOM',
+  'GAPPING_DOJI_UP', 'GAPPING_DOJI_DOWN', 'THREE_WINDOWS_UP', 'THREE_WINDOWS_DOWN',
   'THRUSTING', 'IN_NECK', 'ON_NECK',
   'LAST_ENGULFING_BOTTOM', 'LAST_ENGULFING_TOP',
 ];
@@ -226,10 +254,13 @@ export const PATTERN_CANDLE_COUNTS: Readonly<Record<PatternId, number>> = {
   BELT_HOLD_BULL: 1, BELT_HOLD_BEAR: 1,
   COUNTERATTACK_BULL: 2, COUNTERATTACK_BEAR: 2,
   SEPARATING_LINE_BULL: 2, SEPARATING_LINE_BEAR: 2,
-  IN_NECK: 2, ON_NECK: 2, THRUSTING: 2,
+  IN_NECK: 2, ON_NECK: 2, THRUSTING: 2, THRUSTING_BULL: 2,
   STALLED: 2,
   MORNING_STAR: 3, EVENING_STAR: 3,
   MORNING_DOJI_STAR: 3, EVENING_DOJI_STAR: 3,
+  DOJI_STAR_TOP: 2, DOJI_STAR_BOTTOM: 2, TRI_STAR_TOP: 3, TRI_STAR_BOTTOM: 3,
+  GAPPING_DOJI_UP: 2, GAPPING_DOJI_DOWN: 2, COLLAPSING_DOJI_STAR: 3,
+  UNIQUE_THREE_RIVER_BOTTOM: 3,
   ABANDONED_BABY_BOTTOM: 3, ABANDONED_BABY_TOP: 3,
   THREE_WHITE_SOLDIERS: 3, THREE_BLACK_CROWS: 3, THREE_IDENTICAL_CROWS: 3,
   TWO_CROWS: 3, ADVANCE_BLOCK: 3,
@@ -238,9 +269,12 @@ export const PATTERN_CANDLE_COUNTS: Readonly<Record<PatternId, number>> = {
   RISE_THREE_METHODS: 5, FALL_THREE_METHODS: 5,
   TATAMI: 5, LADDER_BOTTOM: 5,
   TOWER_TOP: 6, TOWER_BOTTOM: 6,
-  GAPPING_PLAY_HIGH: 7, GAPPING_PLAY_LOW: 7,
+  GAPPING_PLAY_HIGH: 7, GAPPING_PLAY_LOW: 7, TWO_BLACK_GAPPING: 3,
+  THREE_WINDOWS_UP: 4, THREE_WINDOWS_DOWN: 4,
+  DUMPLING_TOP: 6, FRY_PAN_BOTTOM: 6,
+  RECORD_SESSION_HIGHS: 8, RECORD_SESSION_LOWS: 8,
   CONSOLIDATION_BREAKOUT_BULL: 6, CONSOLIDATION_BREAKOUT_BEAR: 6,
-  THREE_MOUNTAINS: 12, THREE_RIVERS: 12,
+  THREE_MOUNTAINS: 12, THREE_RIVERS: 12, THREE_BUDDHA_TOP: 12, INVERTED_THREE_BUDDHA: 12,
 };
 
 /** Размерность формации по имени паттерна. */

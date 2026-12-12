@@ -16,6 +16,8 @@ import {
   type BookBandGeom, type BookBandRole, type ZoneClusterData, type ZoneSource,
 } from './levels';
 import { detectGaps } from './gaps';
+import { getPatternId, type PatternId } from './pattern_ids';
+import type { PatternCandidate } from './pattern_scanner';
 
 export type ZoneMarket = 'stock' | 'crypto';
 
@@ -36,11 +38,49 @@ function bandOf(b: { level: number; halfWidth: number; role?: BookBandRole }): B
  * проекта (см. mapToZones) и применяется инвалидация по закрытию за дальней
  * границей (см. closedBeyondFarEdge).
  */
-const BOOK_GEOMETRY_SOURCES: ReadonlySet<ZoneSource> = new Set(['long-body', 'window']);
+const BOOK_GEOMETRY_SOURCES: ReadonlySet<ZoneSource> = new Set(['long-body', 'window', 'doji', 'pattern']);
+
+const PATTERN_ZONE_IDS: ReadonlySet<PatternId> = new Set([
+  'HAMMER', 'IMPERFECT_HAMMER', 'INVERTED_HAMMER', 'HANGING_MAN', 'SHOOTING_STAR',
+  'BULLISH_ENGULFING', 'BEARISH_ENGULFING', 'DARK_CLOUD_COVER', 'PIERCING_PATTERN',
+  'BULL_HARAMI', 'BEAR_HARAMI', 'BULL_HARAMI_CROSS', 'BEAR_HARAMI_CROSS',
+  'MORNING_STAR', 'EVENING_STAR', 'MORNING_DOJI_STAR', 'EVENING_DOJI_STAR',
+]);
 
 /** Есть ли у кластера источник с книжной геометрией. */
 function hasBookGeometry(data: ZoneClusterData): boolean {
   return (data.sources ?? []).some((s) => BOOK_GEOMETRY_SOURCES.has(s));
+}
+
+/**
+ * Бинарная отметка strong — операционализация проекта, а не порог Нисона.
+ * Учитываются все названные им факторы: время существования, повторные неуспешные
+ * проверки и объём на них. Средний относительный объём касания >= 1 означает,
+ * что проверки проходили не на пониженном относительно lookback объёме.
+ */
+function strongByBookFactors(
+  zone: { touches: number; formedAt: number; touchVolume?: number },
+  lastTime: number,
+): boolean {
+  const repeatedTests = zone.touches >= 2;
+  const hasDuration = lastTime > zone.formedAt;
+  const volumeConfirmed = repeatedTests && (zone.touchVolume ?? 0) >= zone.touches;
+  return hasDuration && repeatedTests && volumeConfirmed;
+}
+
+/** Относительная длина тела к предшествующим свечам, а не обязательные 3×. */
+function isLongBodyAt(candles: Candle[], index: number): boolean {
+  const candle = candles[index];
+  if (!candle || candle.body <= 0 || candle.totalRange <= 0) return false;
+  if (candle.body <= candle.totalRange * 0.45) return false;
+  const bodies = candles
+    .slice(Math.max(0, index - 20), index)
+    .map(c => c.body)
+    .filter(body => body > 0)
+    .sort((a, b) => a - b);
+  if (bodies.length < 3) return true;
+  const median = bodies[Math.floor(bodies.length / 2)];
+  return candle.body >= median * 1.5;
 }
 
 /**
@@ -100,8 +140,10 @@ export interface Zone {
    * с потолком 2×ATR — это проектная эвристика, в книгах такого числа нет.
    */
   halfWidth: number;
-  /** Время формирования зоны (для учёта "свежести"). */
+  /** Время исходного экстремума/свечи, образовавшей зону. */
   formedAt: number;
+  /** Время подтверждения, после которого зона доступна для ретестов. */
+  availableAt?: number;
   /**
    * ЗАДАЧА 9 (ЯС гл. 11): суммарный относительный объём баров-касаний
    * (v/avgVolume lookback, потолок 5×). Принцип книжный («объемы торгов во
@@ -163,29 +205,26 @@ interface ZoneParams {
   /** Глубина окна свинг-детектора (±span свечей): на грубее ТФ — крупнее экстремумы */
   swingSpan: number;
   /**
-   * ЗАДАЧА 8 (опционально, по умолчанию ВЫКЛЮЧЕН): дожи как книжный источник зон.
-   * Книга (ЯС гл. 8): «Дожи иногда задают зоны поддержки и сопротивления,
-   * особенно если образуются в районе значимых вершин и оснований»
-   * (рис. 8.17–8.18); ЗГ гл. 2, рис. 2.37: максимум дожи (конец верхней тени)
-   * нередко становится сопротивлением. Включается флагом среды
-   * NISON_DOJI_ZONES=1 — проектное решение о способе активации, не из книг.
+   * Дожи как книжный источник зон включён по умолчанию (ЯС гл. 8,
+   * рис. 8.17–8.18; ЗГ гл. 2, рис. 2.37). Фильтр значимого контекста и
+   * операционализация полосы остаются проектными правилами.
    */
   dojiZones?: boolean;
 }
 
 const ZONE_PARAMS: Record<TimeframeKey, ZoneParams> = {
-  scalp:    { tolerance: 0.002, breakPct: 0.002, lookback: 200, swingSpan: 2 },
-  intraday: { tolerance: 0.003, breakPct: 0.003, lookback: 180, swingSpan: 3 },
-  swing:    { tolerance: 0.005, breakPct: 0.003, lookback: 150, swingSpan: 3 },
-  position: { tolerance: 0.008, breakPct: 0.004, lookback: 150, swingSpan: 4 },
+  scalp:    { tolerance: 0.002, breakPct: 0.002, lookback: 200, swingSpan: 2, dojiZones: true },
+  intraday: { tolerance: 0.003, breakPct: 0.003, lookback: 180, swingSpan: 3, dojiZones: true },
+  swing:    { tolerance: 0.005, breakPct: 0.003, lookback: 150, swingSpan: 3, dojiZones: true },
+  position: { tolerance: 0.008, breakPct: 0.004, lookback: 150, swingSpan: 4, dojiZones: true },
 };
 
 export class ZoneVoter {
   // Толеранс по умолчанию (дневной ТФ, историческая совместимость)
   private static readonly CLUSTER_TOLERANCE = 0.005;
 
-  // Минимум голосов для сильной зоны
-  private static readonly STRONG_ZONE_MIN_VOTES = 3;
+  // Confluence помогает отобрать зону, но сам по себе не делает её strong.
+  private static readonly CONFLUENCE_MIN_VOTES = 3;
 
   // FIX ТФ-канона: значимых зон не больше MAX_ZONES_PER_SIDE с каждой стороны
   private static readonly MAX_ZONES_PER_SIDE = 8;
@@ -221,6 +260,7 @@ export class ZoneVoter {
     tfKey: TimeframeKey = 'swing',
     market: ZoneMarket = 'crypto',
     overrides?: Partial<ZoneParams>,
+    patternCandidates: readonly PatternCandidate[] = [],
   ): { support: Zone[]; resistance: Zone[] } {
     const lastCandle = candles[candles.length - 1];
     const cacheKey = [
@@ -229,17 +269,13 @@ export class ZoneVoter {
       market,
       candles.length,
       JSON.stringify(overrides ?? {}),
+      patternCandidates.map(p => `${p.name}:${p.patternStartIdx}:${p.patternEndIdx}`).join('|'),
       this.historyFingerprint(candles),
     ].join('_');
     const cached = this.collectCache.get(cacheKey);
     if (cached) return cached;
 
     const params = { ...ZONE_PARAMS[tfKey], ...(overrides ?? {}) };
-    // ЗАДАЧА 8: дожи как источник зон — по умолчанию ВЫКЛЮЧЕН; включается
-    // только явным флагом среды (проектный способ активации, не из книг).
-    if (typeof process !== 'undefined' && process.env?.NISON_DOJI_ZONES === '1') {
-      params.dojiZones = true;
-    }
     const supMap = new Map<number, ZoneClusterData>();
     const resMap = new Map<number, ZoneClusterData>();
 
@@ -278,11 +314,14 @@ export class ZoneVoter {
     // фактические границы; закрытие за дальней границей отменяет сценарий.
     this.addWindowLevels(candles, supMap, resMap, params.tolerance, market, params.breakPct);
 
-    // 9. ЗАДАЧА 8 (по умолчанию выключена): дожи как зоны S/R вблизи значимых
-    // вершин/оснований (ЯС гл. 8, рис. 8.17–8.18; ЗГ гл. 2, рис. 2.37).
+    // 9. Дожи как зоны S/R вблизи значимых вершин/оснований
+    // (ЯС гл. 8, рис. 8.17–8.18; ЗГ гл. 2, рис. 2.37).
     if (params.dojiZones) {
       this.addDojiLevels(candles, supMap, resMap, params, atrVal);
     }
+
+    // 10. Зоны, заданные завершёнными свечными моделями (ЗГ гл. 3).
+    this.addPatternLevels(candles, supMap, resMap, params, patternCandidates);
 
     // NOTE: финальная транзитивная дедупликация перенесена ниже — она
     // применяется только к НЕкнижным зонам (книжные маршрутизируются до неё;
@@ -305,11 +344,17 @@ export class ZoneVoter {
       (a.formedAt - b.formedAt) ||
       Math.abs(a.level - price) - Math.abs(b.level - price);
 
-    // Порог значимости адаптивен к ТФ
+    // Существование книжной зоны, число реальных ретестов и её сила — разные
+    // состояния. На D/W одиночный книжный источник не исчезает лишь потому,
+    // что после образования ещё не было касания. Более строгий intraday/scalp
+    // отбор сохраняет прежнее требование двух ретестов либо confluence.
     const minTouches = tfKey === 'intraday' || tfKey === 'scalp' ? 2 : 1;
+    const hasIndependentBookOrigin = (z: Zone) =>
+      z.sources.some(source => source !== 'swing' && source !== 'polarity');
     const significant = (z: Zone) =>
-      z.sources.includes('window') || z.touches >= minTouches ||
-      z.votes >= this.STRONG_ZONE_MIN_VOTES;
+      z.sources.includes('window') || z.sources.includes('swing') ||
+      z.touches >= minTouches || z.votes >= this.CONFLUENCE_MIN_VOTES ||
+      (minTouches === 1 && hasIndependentBookOrigin(z));
 
     const lastClose = lastCandle?.close ?? price;
 
@@ -419,24 +464,22 @@ export class ZoneVoter {
     const bookRes = dedupeLinked(bookResRaw);
 
     /**
-     * Хронология полярности для книжной полосы: после индекса пробоя нужен
-     * возврат к полосе и удержание её с той стороны (для пробитой поддержки —
-     * цена сверху: high касается зоны, close остаётся выше дальней границы;
-     * зеркально для сопротивления). lastClose также должен быть за полосой.
+     * Возврат после пробоя — отдельное подтверждение полярности. Сама полярная
+     * зона существует уже после пробоя, пока последняя цена остаётся за полосой.
      */
-    const polarityReturnHeld = (
+    const polarityReturnIndex = (
       band: BookBand, breakIdx: number, polRole: 'support' | 'resistance',
-    ): boolean => {
-      if (lastCandle === undefined) return false;
+    ): number => {
+      if (lastCandle === undefined) return -1;
       for (let i = breakIdx + 1; i < candles.length; i++) {
         const c = candles[i];
         if (polRole === 'support') {
-          if (c.high >= band.lo && c.low <= band.hi && c.close > band.hi) return true;
+          if (c.high >= band.lo && c.low <= band.hi && c.close > band.hi) return i;
         } else {
-          if (c.high >= band.lo && c.low <= band.hi && c.close < band.lo) return true;
+          if (c.high >= band.lo && c.low <= band.hi && c.close < band.lo) return i;
         }
       }
-      return false;
+      return -1;
     };
 
     const routeBookZones = (
@@ -465,14 +508,24 @@ export class ZoneVoter {
         }
         if (breakIdx < 0) { alive.push(z); continue; }
         const polRole: 'support' | 'resistance' = origRole === 'support' ? 'resistance' : 'support';
-        if (polarityReturnHeld(band, breakIdx, polRole)) {
+        const returnIdx = polarityReturnIndex(band, breakIdx, polRole);
+        const stillBeyond = polRole === 'support'
+          ? lastClose > band.hi
+          : lastClose < band.lo;
+        if (stillBeyond) {
+          const touches = z.touches + (returnIdx >= 0 ? 1 : 0);
+          const lastTouch = returnIdx >= 0 ? candles[returnIdx].time : z.lastTouch;
           flipped.push({
             ...z,
-            reasons: [...z.reasons, `полярность: книжная полоса ${origRole === 'support' ? 'поддержки' : 'сопротивления'} пробита по закрытию → ${polRole === 'support' ? 'поддержка' : 'сопротивление'} (ЯС гл. 11)`],
+            touches,
+            lastTouch,
+            strong: strongByBookFactors({ touches, formedAt: z.formedAt, touchVolume: z.touchVolume }, lastTime),
+            reasons: [...z.reasons,
+              `полярность: книжная полоса ${origRole === 'support' ? 'поддержки' : 'сопротивления'} пробита по закрытию → ${polRole === 'support' ? 'поддержка' : 'сопротивление'}${returnIdx >= 0 ? ', возврат подтвердил удержание' : ', возврата ещё не было'} (ЯС гл. 11)`],
           });
         }
-        // Пробита, но возврата/удержания ещё не было — зона не выдаётся
-        // ни в одной роли (зоны addPolarityLevels её ещё не «поймали»).
+        // Если после пробоя цена вернулась за дальнюю границу, текущей полярной
+        // роли больше нет; исходная роль при этом не восстанавливается задним числом.
       }
     };
 
@@ -558,21 +611,30 @@ export class ZoneVoter {
     const tol = params.tolerance;
     const windowCandles = candles.slice(candles.length - lookback);
 
-    // Группируем свинги в зоны (кластеризация)
-    const zoneDefs: Array<{ level: number; firstIndex: number; members: number[]; formedAt: number }> = [];
+    // Группируем свинги в зоны. formedAt относится к экстремуму, а
+    // availableIndex — к бару, после которого подтверждённый уровень можно тестировать.
+    const zoneDefs: Array<{
+      level: number;
+      availableIndex: number;
+      members: number[];
+      formedAt: number;
+      availableAt: number;
+    }> = [];
     for (const swing of findSwings(candles, lookback, params.swingSpan)) {
       const hit = zoneDefs.find((z) =>
         z.members.some((m) => Math.abs(swing.level - m) / m <= tol));
       if (hit) {
-        hit.firstIndex = Math.min(hit.firstIndex, swing.index);
-        hit.formedAt = Math.min(hit.formedAt, candles[swing.index]?.time ?? 0);
+        hit.availableIndex = Math.min(hit.availableIndex, swing.confirmedIndex);
+        hit.formedAt = Math.min(hit.formedAt, swing.time);
+        hit.availableAt = Math.min(hit.availableAt, swing.confirmedTime);
         if (!hit.members.includes(swing.level)) hit.members.push(swing.level);
       } else {
-        zoneDefs.push({ 
-          level: swing.level, 
-          firstIndex: swing.index, 
+        zoneDefs.push({
+          level: swing.level,
+          availableIndex: swing.confirmedIndex,
           members: [swing.level],
-          formedAt: candles[swing.index]?.time ?? 0
+          formedAt: swing.time,
+          availableAt: swing.confirmedTime,
         });
       }
     }
@@ -602,11 +664,9 @@ export class ZoneVoter {
     // появляются дубли — отдельная long-body зона (полярность) + свинг-зона
     // (полярность от addPolarityLevels) той же цены.
     const coveredBreakBands: Array<{ lo: number; hi: number }> = [];
-    for (let i = 1; i < candles.length; i++) {
+    for (let i = 0; i < candles.length; i++) {
       const c = candles[i];
-      const prev = candles[i - 1];
-      if (!prev || !(prev.body > 0) || !c.isLongCandle) continue;
-      if (!(c.body >= 3 * prev.body)) continue;
+      if (!isLongBodyAt(candles, i)) continue;
       const mid = (c.open + c.close) / 2;
       const band: BookBand = c.isBullish
         ? { lo: c.low, hi: mid, role: 'support' }
@@ -637,7 +697,8 @@ export class ZoneVoter {
       let supVolSum = 0;
       let resVolSum = 0;
 
-      for (let j = zone.firstIndex + 1; j < candles.length; j++) {
+      // Бары, подтверждающие сам swing, не являются последующими ретестами уровня.
+      for (let j = zone.availableIndex + 1; j < candles.length; j++) {
         const c = candles[j];
         // Одна закрытая свеча — не больше одного касания зоны. При нескольких
         // близких членах кластера старый вложенный цикл считал один тест 2–3 раза.
@@ -660,31 +721,43 @@ export class ZoneVoter {
         }
       }
 
-      const asSupport = supTouches > 0 && zone.level <= price;
-      const asResistance = resTouches > 0 && zone.level >= price;
+      // Образование экстремума уже создаёт потенциальный уровень. Ретесты
+      // повышают значимость, но не являются условием его существования (ЯС гл. 11).
+      const asSupport = zone.level <= price;
+      const asResistance = zone.level >= price;
 
       if (asSupport) {
         addLevelToMap(
-          supMap, zone.level, `свинг-зона: ${supTouches} касание(й) поддержки`,
-          lastSupTime, tol, supTouches,
+          supMap, zone.level, supTouches > 0
+            ? `свинг-зона: ${supTouches} касание(й) поддержки`
+            : 'свинг-зона: потенциальная поддержка, последующих ретестов ещё не было',
+          lastSupTime || zone.formedAt, tol, supTouches,
           // ЗАДАЧА 9: touchVolumeSum — проектная формула относительного объёма
           // касаний (принцип ЯС гл. 11 книжный, числа — проекта).
-          { source: 'swing', halfWidth, formedAt: zone.formedAt, touchVolumeSum: supVolSum },
+          {
+            source: 'swing', halfWidth, formedAt: zone.formedAt,
+            availableAt: zone.availableAt, touchVolumeSum: supVolSum,
+          },
         );
       }
       if (asResistance) {
         addLevelToMap(
-          resMap, zone.level, `свинг-зона: ${resTouches} касание(й) сопротивления`,
-          lastResTime, tol, resTouches,
-          { source: 'swing', halfWidth, formedAt: zone.formedAt, touchVolumeSum: resVolSum },
+          resMap, zone.level, resTouches > 0
+            ? `свинг-зона: ${resTouches} касание(й) сопротивления`
+            : 'свинг-зона: потенциальное сопротивление, последующих ретестов ещё не было',
+          lastResTime || zone.formedAt, tol, resTouches,
+          {
+            source: 'swing', halfWidth, formedAt: zone.formedAt,
+            availableAt: zone.availableAt, touchVolumeSum: resVolSum,
+          },
         );
       }
     }
   }
 
   /**
-   * 2. Полярность: пробитые уровни меняют роль
-   * FIX: добавлена проверка возврата к пробитому уровню (гл. 11).
+   * 2. Полярность: после пробоя прежний уровень получает противоположную роль.
+   * Возврат к уровню — последующее подтверждение, а не условие её существования.
    */
   private static addPolarityLevels(
     price: number,
@@ -700,43 +773,88 @@ export class ZoneVoter {
     const BREAK_PCT = params.breakPct;
 
     for (const swing of swings) {
-      const fromIdx = Math.max(swing.index + 1, candles.length - 40);
-      const formedAt = candles[swing.index]?.time ?? swing.time;
+      // Пробой ищется только после закрытия, подтвердившего swing. Искусственного
+      // ограничения последними 40 барами в книге нет.
+      const fromIdx = swing.confirmedIndex + 1;
+      const formedAt = swing.time;
+      const availableAt = swing.confirmedTime;
       if (swing.type === 'high') {
-        // Строгая хронология Нисона: сначала закрытие выше сопротивления,
-        // затем (не раньше) возврат и удержание его как поддержки.
         const breakIndex = candles.findIndex((c, index) =>
           index >= fromIdx && c.close > swing.level * (1 + BREAK_PCT));
-        if (breakIndex < 0) continue;
+        if (breakIndex < 0 || last.close <= swing.level) continue;
         const returnIndex = candles.findIndex((c, index) =>
           index > breakIndex &&
           c.high >= swing.level * (1 - BREAK_PCT) &&
           c.low <= swing.level * (1 + BREAK_PCT) &&
           c.close > swing.level);
-        if (returnIndex >= 0 && last.close > swing.level) {
-          addLevelToMap(
-            supMap, swing.level, 'полярность: пробитое сопротивление → поддержка',
-            candles[returnIndex].time, params.tolerance, 1,
-            { source: 'polarity', formedAt },
-          );
-        }
+        const retested = returnIndex >= 0;
+        addLevelToMap(
+          supMap, swing.level,
+          retested
+            ? 'полярность: пробитое сопротивление → поддержка, возврат подтвердил удержание'
+            : 'полярность: пробитое сопротивление → потенциальная поддержка, возврата ещё не было',
+          candles[retested ? returnIndex : breakIndex].time, params.tolerance, retested ? 1 : 0,
+          { source: 'polarity', formedAt, availableAt },
+        );
       } else {
         const breakIndex = candles.findIndex((c, index) =>
           index >= fromIdx && c.close < swing.level * (1 - BREAK_PCT));
-        if (breakIndex < 0) continue;
+        if (breakIndex < 0 || last.close >= swing.level) continue;
         const returnIndex = candles.findIndex((c, index) =>
           index > breakIndex &&
           c.low <= swing.level * (1 + BREAK_PCT) &&
           c.high >= swing.level * (1 - BREAK_PCT) &&
           c.close < swing.level);
-        if (returnIndex >= 0 && last.close < swing.level) {
-          addLevelToMap(
-            resMap, swing.level, 'полярность: пробитая поддержка → сопротивление',
-            candles[returnIndex].time, params.tolerance, 1,
-            { source: 'polarity', formedAt },
-          );
-        }
+        const retested = returnIndex >= 0;
+        addLevelToMap(
+          resMap, swing.level,
+          retested
+            ? 'полярность: пробитая поддержка → сопротивление, возврат подтвердил удержание'
+            : 'полярность: пробитая поддержка → потенциальное сопротивление, возврата ещё не было',
+          candles[retested ? returnIndex : breakIndex].time, params.tolerance, retested ? 1 : 0,
+          { source: 'polarity', formedAt, availableAt },
+        );
       }
+    }
+  }
+
+  /** Диапазоны книжных моделей как последующие зоны поддержки/сопротивления. */
+  private static addPatternLevels(
+    candles: Candle[],
+    supMap: Map<number, ZoneClusterData>,
+    resMap: Map<number, ZoneClusterData>,
+    params: ZoneParams,
+    candidates: readonly PatternCandidate[],
+  ): void {
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const id = getPatternId(candidate.name);
+      if (!id || !PATTERN_ZONE_IDS.has(id) || candidate.direction === 'neutral') continue;
+      const role: BookBandRole = candidate.direction === 'long' ? 'support' : 'resistance';
+      const key = `${id}:${candidate.patternStartIdx}:${candidate.patternEndIdx}:${role}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const lo = candidate.patternLow;
+      const hi = candidate.patternHigh;
+      const formedAt = candles[candidate.patternEndIdx]?.time;
+      if (!(Number.isFinite(lo) && Number.isFinite(hi) && hi > lo && formedAt !== undefined)) continue;
+      const startCheckIndex = candidate.patternEndIdx + 1;
+      const band: BookBand = { lo, hi, role };
+      const bandBreakIndex = firstOwnBreakIndex(candles, [band], startCheckIndex, params.breakPct);
+      addLevelToMap(
+        role === 'support' ? supMap : resMap,
+        (lo + hi) / 2,
+        `диапазон модели ${candidate.name} → ${role === 'support' ? 'поддержка' : 'сопротивление'} (ЗГ гл. 3)`,
+        formedAt,
+        params.tolerance,
+        0,
+        {
+          source: 'pattern', halfWidth: (hi - lo) / 2, formedAt, availableAt: formedAt,
+          startCheckIndex, bookBand: band,
+          bandBreakIndex: bandBreakIndex >= 0 ? bandBreakIndex : undefined,
+          keepSeparate: true,
+        },
+      );
     }
   }
 
@@ -761,9 +879,9 @@ export class ZoneVoter {
         if (Number.isNaN(maVal)) continue;
 
         if (maVal <= price) {
-          addLevelToMap(supMap, maVal, `MA${period}`, lastTime, tolerance, 1, { source: 'ma' });
+          addLevelToMap(supMap, maVal, `MA${period}`, lastTime, tolerance, 0, { source: 'ma' });
         } else {
-          addLevelToMap(resMap, maVal, `MA${period}`, lastTime, tolerance, 1, { source: 'ma' });
+          addLevelToMap(resMap, maVal, `MA${period}`, lastTime, tolerance, 0, { source: 'ma' });
         }
       }
     }
@@ -817,7 +935,7 @@ export class ZoneVoter {
         addLevelToMap(
           supMap, c.low,
           'кульминация продаж (selling climax) после длительного спада → поддержка (ЯС гл. 15; экстремум как зона и порог 2×avg — проектная операционализация, не из книг)',
-          c.time, tolerance, 1, { source: 'volume', formedAt: c.time },
+          c.time, tolerance, 0, { source: 'volume', formedAt: c.time },
         );
       } else if (c.isBullish && movePct >= MIN_MOVE && next.close < c.close) {
         // Blow-off: высокообъёмное завершающее движение вверх после ралли,
@@ -825,7 +943,7 @@ export class ZoneVoter {
         addLevelToMap(
           resMap, c.high,
           'выпуск пара (blow-off) после ралли → сопротивление (ЯС гл. 15; экстремум как зона и порог 2×avg — проектная операционализация, не из книг)',
-          c.time, tolerance, 1, { source: 'volume', formedAt: c.time },
+          c.time, tolerance, 0, { source: 'volume', formedAt: c.time },
         );
       }
     }
@@ -880,7 +998,7 @@ export class ZoneVoter {
         addLevelToMap(
           supMap, (lo + hi) / 2,
           `дожи у значимого основания → поддержка (ЯС гл. 8, рис. 8.17–8.18; зона [low…тело] — операционализация)`,
-          c.time, params.tolerance, 1,
+          c.time, params.tolerance, 0,
           {
             source: 'doji', halfWidth: (hi - lo) / 2, formedAt: c.time,
             startCheckIndex: i + 1, bookBand: { lo, hi, role: 'support' },
@@ -893,7 +1011,7 @@ export class ZoneVoter {
         addLevelToMap(
           resMap, (lo + hi) / 2,
           `дожи у значимой вершины → сопротивление (ЯС гл. 8; ЗГ гл. 2, рис. 2.37: максимум дожи = дальняя граница)`,
-          c.time, params.tolerance, 1,
+          c.time, params.tolerance, 0,
           {
             source: 'doji', halfWidth: (hi - lo) / 2, formedAt: c.time,
             startCheckIndex: i + 1, bookBand: { lo, hi, role: 'resistance' },
@@ -912,7 +1030,9 @@ export class ZoneVoter {
    * до вершины свечи (включая верхнюю тень)».
    * Поэтому белая свеча даёт одну зону [c.low … mid], чёрная — [mid … c.high]
    * (по образцу addWindowLevels: level=середина полосы, halfWidth=её полуширина).
-   * Книжный критерий «длинного тела» (ЗГ гл. 2): тело >= 3x тела ПРЕДЫДУЩЕЙ свечи.
+   * Относительная длина тела оценивается по предшествующим свечам. Правило 3×
+   * из ЗГ — мнение некоторых японских трейдеров, а не обязательный фильтр;
+   * коэффициент 1,5× медианы и доля диапазона 45% — формализация проекта.
    */
   private static addLongBodyLevels(
     candles: Candle[],
@@ -927,15 +1047,8 @@ export class ZoneVoter {
     for (let i = 0; i < recent.length; i++) {
       const c = recent[i];
       const globalIdx = startIdx + i;
-      const prev = candles[globalIdx - 1];
-      // Инженерная защита (не из книг): без предыдущей свечи или при нулевом её
-      // теле отношение к «телу предыдущей» не определено — зону не формируем.
-      if (!prev || !(prev.body > 0)) continue;
-      // ЗГ гл. 2: длина тела должна как минимум втрое превосходить длину
-      // предыдущего тела. Дополнительные фильтры body/range и avgBody(60)
-      // отсекали свечи с тенями, хотя книга прямо включает тень в границы зоны.
-      if (c.body >= 3 * prev.body) {
-        const mid = (c.open + c.close) / 2;
+      if (!isLongBodyAt(candles, globalIdx)) continue;
+      const mid = (c.open + c.close) / 2;
 
         // Индекс бара, СЛЕДУЮЩЕГО за длинной свечой: с него считается пробой
         // по закрытию (задача 2, ЗГ гл. 2 — «пока цены закрытия держатся выше
@@ -950,7 +1063,7 @@ export class ZoneVoter {
           addLevelToMap(
             supMap, (lo + hi) / 2,
             'зона длинного белого тела: от середины до основания свечи, включая нижнюю тень (ЗГ гл. 2, рис. 2.11)',
-            c.time, params.tolerance, 1,
+            c.time, params.tolerance, 0,
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
               startCheckIndex, bookBand: { lo, hi, role: 'support' },
@@ -971,7 +1084,7 @@ export class ZoneVoter {
           addLevelToMap(
             resMap, (lo + hi) / 2,
             'зона длинного чёрного тела: от середины до вершины свечи, включая верхнюю тень (ЗГ гл. 2, рис. 2.11)',
-            c.time, params.tolerance, 1,
+            c.time, params.tolerance, 0,
             {
               source: 'long-body', halfWidth: (hi - lo) / 2, formedAt: c.time,
               startCheckIndex, bookBand: { lo, hi, role: 'resistance' },
@@ -983,7 +1096,6 @@ export class ZoneVoter {
             },
           );
         }
-      }
     }
   }
 
@@ -1014,10 +1126,10 @@ export class ZoneVoter {
     const proximityThreshold = step * 0.2;
 
     if (price - lower <= proximityThreshold && lower > 0) {
-      addLevelToMap(supMap, lower, 'психологический уровень (круглое число)', formedAt, tolerance, 1, { source: 'round-number', formedAt });
+      addLevelToMap(supMap, lower, 'психологический уровень (круглое число)', formedAt, tolerance, 0, { source: 'round-number', formedAt });
     }
     if (upper - price <= proximityThreshold && upper > 0) {
-      addLevelToMap(resMap, upper, 'психологический уровень (круглое число)', formedAt, tolerance, 1, { source: 'round-number', formedAt });
+      addLevelToMap(resMap, upper, 'психологический уровень (круглое число)', formedAt, tolerance, 0, { source: 'round-number', formedAt });
     }
   }
 
@@ -1071,15 +1183,15 @@ export class ZoneVoter {
       const reason = `Фибо ${pctLabel} коррекции импульса ${dirTag} ${impulseLow.toFixed(2)}\u2192${impulseHigh.toFixed(2)} (ЯС гл. 12)`;
       if (isUpImpulse) {
         // Подъём A→B: коррекция вниз встречает поддержку на уровнях ретрейса.
-        addLevelToMap(supMap, level, reason, lastTime, params.tolerance, 1, { source: 'fibonacci', formedAt: lastTime });
+        addLevelToMap(supMap, level, reason, lastTime, params.tolerance, 0, { source: 'fibonacci', formedAt: lastTime });
       } else {
         // Спад A→B: отскок вверх встречает сопротивление на уровнях ретрейса.
-        addLevelToMap(resMap, level, reason, lastTime, params.tolerance, 1, { source: 'fibonacci', formedAt: lastTime });
+        addLevelToMap(resMap, level, reason, lastTime, params.tolerance, 0, { source: 'fibonacci', formedAt: lastTime });
       }
     }
   }
 
-  /** Активные окна: вверх — поддержка, вниз — сопротивление (гл. 7 ЯС). */
+  /** Окна: исходная роль и последующая полярность после пробоя (гл. 7, 11 ЯС). */
   private static addWindowLevels(
     candles: Candle[],
     supMap: Map<number, ZoneClusterData>,
@@ -1089,7 +1201,6 @@ export class ZoneVoter {
     breakPct: number,
   ): void {
     for (const gap of detectGaps(candles, market)) {
-      if (gap.broken) continue;
       const level = (gap.bottom + gap.top) / 2;
       const halfWidth = (gap.top - gap.bottom) / 2;
       const isUp = gap.direction === 'up';
@@ -1113,7 +1224,7 @@ export class ZoneVoter {
         `окно ${isUp ? 'вверх → поддержка' : 'вниз → сопротивление'}${gap.filled ? ' (заполнено, не пробито)' : ''}`,
         gap.time,
         tolerance,
-        1,
+        0,
         {
           source: 'window', halfWidth, formedAt: gap.time,
           startCheckIndex: gapBarIdx >= 0 ? gapBarIdx : 0,
@@ -1152,13 +1263,18 @@ export class ZoneVoter {
       zones.push({
         level,
         votes,
-        strong: votes >= this.STRONG_ZONE_MIN_VOTES,
+        strong: strongByBookFactors({
+          touches: data.touches,
+          formedAt: data.formedAt ?? data.lastTouch ?? lastTime,
+          touchVolume: data.touchVolumeSum,
+        }, lastTime),
         reasons: uniqueReasons,
         sources,
         touches: data.touches,
         lastTouch: data.lastTouch,
         halfWidth,
         formedAt: data.formedAt ?? data.lastTouch ?? lastTime,
+        availableAt: data.availableAt ?? data.formedAt ?? data.lastTouch ?? lastTime,
         // ЗАДАЧА 9: относительный объём касаний (принцип ЯС гл. 11 книжный,
         // накопленная формула — проектная эвристика).
         touchVolume: data.touchVolumeSum,
@@ -1182,8 +1298,9 @@ export class ZoneVoter {
     tfKey: TimeframeKey = 'swing',
     wickLow?: number,
     market: ZoneMarket = 'crypto',
+    patternCandidates: readonly PatternCandidate[] = [],
   ): boolean {
-    const { support } = this.collect(price, candles, tfKey, market);
+    const { support } = this.collect(price, candles, tfKey, market, undefined, patternCandidates);
     return support.some(zone =>
       this.inBand(price, zone) ||
       (wickLow !== undefined &&
@@ -1207,8 +1324,9 @@ export class ZoneVoter {
     tfKey: TimeframeKey = 'swing',
     wickHigh?: number,
     market: ZoneMarket = 'crypto',
+    patternCandidates: readonly PatternCandidate[] = [],
   ): boolean {
-    const { resistance } = this.collect(price, candles, tfKey, market);
+    const { resistance } = this.collect(price, candles, tfKey, market, undefined, patternCandidates);
     return resistance.some(zone =>
       this.inBand(price, zone) ||
       (wickHigh !== undefined &&

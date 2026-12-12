@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   disparityIndex,
   kagi,
+  kagiLogicalLines,
+  kagiLongLineMidpoints,
+  kagiMultiLevelBreaks,
+  kagiPivots,
   renko,
   threeLineBreak,
   type ClosePoint,
@@ -26,22 +30,54 @@ describe('three-line break', () => {
     expect(out.map(l => [l.startPrice, l.endPrice, l.direction])).toEqual([
       [100, 102, 'up'],
       [102, 103, 'up'],
-      [103, 99, 'down'],
+      [102, 99, 'down'],
     ]);
     expect(out[2].reversal).toBe(true);
   });
 
-  it('для разворота после трёх белых линий требует закрытие ниже их минимума', () => {
+  it('начинает разворот от основания самой высокой белой линии', () => {
     const data = points([100, 101, 102, 103, 102, 100.5, 100, 99]);
     const out = threeLineBreak(data);
     expect(out.slice(0, 3).every(l => l.direction === 'up')).toBe(true);
     expect(out).toHaveLength(4); // 100.5 и 100 — касания/внутри диапазона, 99 — разворот
-    expect(out[3]).toMatchObject({ direction: 'down', startPrice: 103, endPrice: 99, reversal: true });
+    expect(out[3]).toMatchObject({ direction: 'down', startPrice: 102, endPrice: 99, reversal: true });
   });
 
-  it('разворотная линия начинается от экстремума последней чёрной линии', () => {
+  it('начинает разворот от вершины самой низкой чёрной линии', () => {
     const out = threeLineBreak(points([100, 99, 98, 99, 101]));
-    expect(out[out.length - 1]).toMatchObject({ direction: 'up', startPrice: 98, endPrice: 101 });
+    expect(out[out.length - 1]).toMatchObject({
+      direction: 'up', startPrice: 99, endPrice: 101, reversal: true,
+    });
+  });
+
+  it('воспроизводит полную книжную таблицу 6.1, включая белую линию сессии 39', () => {
+    const closes = [
+      135, 132, 128, 133, 130, 130, 132, 134, 139, 137,
+      145, 158, 147, 143, 150, 149, 160, 164, 167, 156,
+      165, 168, 171, 173, 169, 177, 180, 176, 170, 175,
+      179, 173, 170, 170, 168, 165, 171, 175, 179, 175,
+    ];
+    const out = threeLineBreak(points(closes));
+    expect(out.map(l => [l.endTime, l.startPrice, l.endPrice, l.direction])).toEqual([
+      [1, 135, 132, 'down'],
+      [2, 132, 128, 'down'],
+      [8, 132, 139, 'up'],
+      [10, 139, 145, 'up'],
+      [11, 145, 158, 'up'],
+      [16, 158, 160, 'up'],
+      [17, 160, 164, 'up'],
+      [18, 164, 167, 'up'],
+      [19, 164, 156, 'down'],
+      [21, 164, 168, 'up'],
+      [22, 168, 171, 'up'],
+      [23, 171, 173, 'up'],
+      [25, 173, 177, 'up'],
+      [26, 177, 180, 'up'],
+      [28, 177, 170, 'down'],
+      [34, 170, 168, 'down'],
+      [35, 168, 165, 'down'],
+      [38, 168, 179, 'up'],
+    ]);
   });
 });
 
@@ -139,6 +175,13 @@ describe('Renko', () => {
 });
 
 describe('Kagi', () => {
+  it('строит первую восходящую линию как ян, а первую нисходящую как инь', () => {
+    const up = kagi(points([135, 139]), { type: 'fixed', value: 4 });
+    const down = kagi(points([135, 131]), { type: 'fixed', value: 4 });
+    expect(up[0]).toMatchObject({ direction: 'up', style: 'yang', startPrice: 135, endPrice: 139 });
+    expect(down[0]).toMatchObject({ direction: 'down', style: 'yin', startPrice: 135, endPrice: 131 });
+  });
+
   it('продлевает линию на любую величину, но разворачивает только по порогу', () => {
     const out = kagi(points([100, 100.2, 101, 100.8, 99.5, 100.6]), {
       type: 'fixed', value: 1,
@@ -169,14 +212,73 @@ describe('Kagi', () => {
       type: 'fixed', value: 2,
     });
     expect(out.map(s => [s.startPrice, s.endPrice, s.direction, s.style])).toEqual([
-      [100, 105, 'up', 'yin'],
-      [105, 102, 'down', 'yin'],
-      [102, 104, 'up', 'yin'],
-      [104, 105, 'up', 'yin'],
-      [105, 106, 'up', 'yang'],
+      [100, 105, 'up', 'yang'],
+      [105, 102, 'down', 'yang'],
+      [102, 104, 'up', 'yang'],
+      [104, 106, 'up', 'yang'],
       [106, 103, 'down', 'yang'],
       [103, 102, 'down', 'yang'],
       [102, 101, 'down', 'yin'],
     ]);
+  });
+
+  it('относит плечи и талии ко времени экстремума, а не более позднего разворота', () => {
+    const out = kagi(points([100, 105, 102, 104]), { type: 'fixed', value: 2 });
+    expect(kagiPivots(out)).toEqual([
+      { time: 1, price: 105, kind: 'shoulder', segmentIndex: 1 },
+      { time: 2, price: 102, kind: 'waist', segmentIndex: 2 },
+    ]);
+  });
+
+  it('подтверждает двухуровневый прорыв двумя предыдущими плечами', () => {
+    const out = kagi(points([100, 105, 102, 104, 102, 107]), { type: 'fixed', value: 2 });
+    const oneLevel = kagiMultiLevelBreaks(out, 1);
+    expect(oneLevel[oneLevel.length - 1]).toMatchObject({
+      time: 5, direction: 'up', levels: 1, price: 104, close: 107,
+    });
+    expect(kagiMultiLevelBreaks(out, 2)).toEqual([
+      { time: 5, direction: 'up', levels: 2, price: 105, close: 107, segmentIndex: 4 },
+    ]);
+    expect(kagiMultiLevelBreaks(out, 3)).toEqual([]);
+  });
+
+  it('зеркально подтверждает двухуровневый прорыв двумя талиями', () => {
+    const out = kagi(points([100, 95, 98, 96, 98, 93]), { type: 'fixed', value: 2 });
+    expect(kagiMultiLevelBreaks(out, 2)).toEqual([
+      { time: 5, direction: 'down', levels: 2, price: 95, close: 93, segmentIndex: 4 },
+    ]);
+  });
+
+  it('не выдаёт многоуровневый прорыв, пока закрытие не прошло крайний уровень', () => {
+    const out = kagi(points([100, 105, 102, 104, 102, 104.5]), { type: 'fixed', value: 2 });
+    expect(kagiMultiLevelBreaks(out, 2)).toEqual([]);
+  });
+
+  it('объединяет продления в одну линию и завершает её только следующим разворотом', () => {
+    const out = kagi(points([100, 103, 105, 102, 104]), { type: 'fixed', value: 2 });
+    const lines = kagiLogicalLines(out);
+    expect(lines.map(line => [line.startPrice, line.endPrice, line.completed])).toEqual([
+      [100, 105, true],
+      [105, 102, true],
+      [102, 104, false],
+    ]);
+  });
+
+  it('использует середину завершённой длинной линии как последующие S/R', () => {
+    const out = kagi(points([100, 105, 102, 104, 102, 107]), { type: 'fixed', value: 2 });
+    expect(kagiLongLineMidpoints(out, 4)).toEqual([
+      { formedAt: 1, availableAt: 2, price: 102.5, length: 5, direction: 'up', role: 'support' },
+    ]);
+    expect(kagiLongLineMidpoints(out, 3).map(level => [level.price, level.role])).toEqual([
+      [102.5, 'support'],
+      [103.5, 'resistance'],
+    ]);
+    // Текущая линия 102→107 ещё не завершена и не может заранее стать уровнем.
+    expect(kagiLongLineMidpoints(out, 0).some(level => level.price === 104.5)).toBe(false);
+  });
+
+  it('отклоняет некорректные число уровней и минимальную длину', () => {
+    expect(() => kagiMultiLevelBreaks([], 0)).toThrow(RangeError);
+    expect(() => kagiLongLineMidpoints([], -1)).toThrow(RangeError);
   });
 });

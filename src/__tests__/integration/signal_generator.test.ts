@@ -1,13 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { signalGenerator } from '../../utils/signal_generator';
 import { Candle } from '../../utils/candle';
+import { plannedCostR, plannedNetRewardRisk } from '../../utils/costs';
 
 /**
  * Инварианты, которые должны выполняться для ЛЮБОГО входа —
  * защита от регрессий вида «NaN в цене», «стоп выше входа в лонге» и т.п.
  */
 function assertSignalInvariants(s: any) {
-  for (const n of [s.entryPrice, s.stopLoss, s.target, s.risk, s.rr, s.quality]) {
+  for (const n of [s.entryPrice, s.stopLoss, s.target, s.risk, s.rr, s.costR, s.netRr, s.quality]) {
     expect(Number.isFinite(n)).toBe(true);
   }
   expect(['long', 'short']).toContain(s.direction);
@@ -19,7 +20,10 @@ function assertSignalInvariants(s: any) {
     expect(s.target).toBeLessThan(s.entryPrice);
   }
   expect(s.risk).toBeGreaterThan(0);
-  expect(s.rr).toBeGreaterThanOrEqual(2); // фильтр R:R внутри findSignals
+  expect(s.rr).toBeGreaterThanOrEqual(2); // прежний gross-фильтр сохранён
+  expect(s.costR).toBeGreaterThan(0);
+  expect(s.costR).toBeLessThanOrEqual(0.15);
+  expect(s.netRr).toBeGreaterThanOrEqual(2);
   expect(s.quality).toBeGreaterThanOrEqual(0);
   expect(s.quality).toBeLessThanOrEqual(100);
 }
@@ -95,5 +99,35 @@ describe('signalGenerator.findSignals — инварианты', () => {
         expect(s.quality).toBeLessThanOrEqual(100);
       }
     }
+  });
+});
+
+describe('execution-политика издержек до входа', () => {
+  const costs = { feeRate: 0.001, slippageRate: 0.0005 };
+
+  it('считает полный цикл 0,30% в R от расстояния до стопа', () => {
+    expect(plannedCostR(100, 99, costs)).toBeCloseTo(0.3);
+    expect(plannedCostR(100, 99.9, costs)).toBeCloseTo(3);
+    expect(plannedCostR(100, 98, { feeRate: 0, slippageRate: 0 })).toBe(0);
+  });
+
+  it('net RR учитывает и прибыль цели, и полный убыток стопа', () => {
+    // gross RR = 4; costR = 0,3; net RR = (4 − 0,3) / (1 + 0,3).
+    expect(plannedNetRewardRisk('long', 100, 99, 104, costs)).toBeCloseTo(3.7 / 1.3);
+    expect(plannedNetRewardRisk('short', 100, 101, 96, costs)).toBeCloseTo(3.7 / 1.3);
+    expect(plannedNetRewardRisk('long', 100, 99, 104, { feeRate: 0, slippageRate: 0 })).toBeCloseTo(4);
+  });
+
+  it('слишком узкий стоп делает издержки неприемлемыми даже при gross RR = 4', () => {
+    const costR = plannedCostR(100, 99.9, costs);
+    const netRr = plannedNetRewardRisk('long', 100, 99.9, 100.4, costs);
+    expect(costR).toBeGreaterThan(0.15);
+    expect(netRr).toBeLessThan(2);
+  });
+
+  it('некорректные стоп и цель не создают торговый сценарий', () => {
+    expect(plannedCostR(100, 100, costs)).toBeNaN();
+    expect(plannedNetRewardRisk('long', 100, 101, 104, costs)).toBeNaN();
+    expect(plannedNetRewardRisk('short', 100, 101, 104, costs)).toBeNaN();
   });
 });
