@@ -87,7 +87,7 @@ describe('Локальный экстремум молота и зеркальн
   });
 
   it('допускает повешенного, если диапазон достигает верхней зоны предыстории', () => {
-    // Последние восемь баров задают верхнюю зону около 93.25; high=93.5 её достигает.
+    // Близкий разворот close ограничивает текущий участок почти плоским хвостом.
     const localRising = rising.map((bar, i) => i < 17 ? bar : c(91, 95, 90, 94));
     const wickToTop = c(92.8, 93.5, 88, 92.6);
     expect(PatternDetector.isHangingMan(wickToTop, localRising).found).toBe(true);
@@ -101,6 +101,28 @@ describe('Локальный экстремум молота и зеркальн
   it('допускает падающую звезду, чья верхняя тень достигает верхней зоны', () => {
     const wickToTop = c(93, 98, 92.8, 92.9);
     expect(PatternDetector.isShootingStar(wickToTop, rising).found).toBe(true);
+  });
+
+  it('не обрезает длительное снижение до произвольных последних восьми баров', () => {
+    const longDecline = Array.from({ length: 25 }, (_, i) => {
+      const close = i < 17 ? 130 - i * 1.75 : 101.75 - (i - 16) * 0.1;
+      return c(close + 0.2, close + 0.5, close - 0.5, close);
+    });
+    // Минимум находится рядом с экстремумом всего участка. Узкий диапазон
+    // последних восьми баров не должен самостоятельно отклонять формацию.
+    const hammerNearLegLow = c(103, 103.6, 101.2, 103.5);
+    expect(PatternDetector.isHammer(hammerNearLegLow, longDecline).found).toBe(true);
+  });
+
+  it('зеркально сохраняет контекст длительного роста для вершины', () => {
+    const longRise = Array.from({ length: 25 }, (_, i) => {
+      const close = i < 17 ? 70 + i : 86 + (i - 16) * 0.1;
+      return c(close - 0.2, close + 0.5, close - 0.5, close);
+    });
+    const hangingNearLegHigh = c(86.6, 86.7, 85, 86.55);
+    const starNearLegHigh = c(86.2, 86.7, 86.1, 86.15);
+    expect(PatternDetector.isHangingMan(hangingNearLegHigh, longRise).found).toBe(true);
+    expect(PatternDetector.isShootingStar(starNearLegHigh, longRise).found).toBe(true);
   });
 });
 
