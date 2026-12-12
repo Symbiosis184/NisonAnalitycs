@@ -11,6 +11,7 @@ interface Pattern {
   name: string;
   type: PatternDTO['type'];
   candleIndex: number;
+  confirmationIndex?: number | null;
   confidence: number;
   confirmed: boolean;
   priceConfirmed?: boolean;
@@ -20,6 +21,11 @@ interface Pattern {
 function getPriceDirection(pattern: Pattern): 'bullish' | 'bearish' | null {
   if (pattern.priceDirection) return pattern.priceDirection;
   return pattern.type === 'bullish' || pattern.type === 'bearish' ? pattern.type : null;
+}
+
+/** Стрелка принадлежит фактическому бару подтверждения, а не задним числом формации. */
+function getMarkerCandleIndex(pattern: Pattern): number {
+  return pattern.confirmationIndex ?? pattern.candleIndex;
 }
 
 /** Живая (незакрытая) свеча из WebSocket-потока Bybit */
@@ -258,13 +264,15 @@ export default function CandlestickChart({
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
     if (patterns.length > 0) {
-      // Стрелки обозначают только модели с ценовым подтверждением. Дожи
-      // сохраняют нейтральный книжный тип, но получают priceDirection из
-      // предшествующего тренда; неподтверждённые дожи и высокая волна скрыты.
-      // При равном эвристическом балле выше паттерн с объёмом или уровнем S/R.
+      // Стрелки обозначают только направленные модели после их книжного
+      // завершения/подтверждения. Нейтральные дожи самостоятельной стрелки не
+      // получают. При равном эвристическом балле выше модель с объёмом или S/R.
       const confirmedPatterns = patterns
-        .filter(p => p.confirmed && p.priceConfirmed === true && getPriceDirection(p) !== null
-          && p.candleIndex >= 0 && p.candleIndex < candles.length)
+        .filter(p => {
+          const markerIndex = getMarkerCandleIndex(p);
+          return p.confirmed && p.priceConfirmed === true && getPriceDirection(p) !== null
+            && markerIndex >= 0 && markerIndex < candles.length;
+        })
         .sort(
           (a, b) =>
             b.confidence - a.confidence ||
@@ -290,24 +298,22 @@ export default function CandlestickChart({
           hideTimer = setTimeout(() => { tipEl.style.display = 'none'; }, 120);
         };
 
-        // Ключевая фиксация: маркер ставится на ПЕРВОЙ свече формации.
-        // lightweight-charts не допускает двух маркеров с одинаковым time —
-        // раньше несколько паттернов, подтверждённых на одной и той же свече,
-        // склеивались визуально в «тройную стрелку». Теперь каждый уникальный
-        // бар получает ровно один маркер; если на баре подтвердилось несколько
-        // формаций — их названия перечисляются в tooltip через « · ».
+        // Маркер ставится на фактической свече подтверждения. Для моделей без
+        // отдельного подтверждения это последняя свеча формации; для остальных —
+        // более поздний confirmationIndex. Несколько моделей, подтверждённых на
+        // одном баре, объединяются в одну стрелку с общим tooltip.
         const byTime = new Map<string, { pattern: Pattern; count: number }>();
         for (const p of confirmedPatterns) {
           // Ключ — время бара в СЕКУНДАХ (как у маркеров ниже), чтобы
           // lookup из tooltip (byTime.get(barTime)) совпадал корректно.
-          const t = String(Math.floor(candles[p.candleIndex].time / 1000));
+          const t = String(Math.floor(candles[getMarkerCandleIndex(p)].time / 1000));
           const prev = byTime.get(t);
           if (prev) prev.count += 1;
           else byTime.set(t, { pattern: p, count: 1 });
         }
 
         const markers = [...byTime.values()].map(({ pattern, count }) => {
-          const candle = candles[pattern.candleIndex];
+          const candle = candles[getMarkerCandleIndex(pattern)];
           const direction = getPriceDirection(pattern)!;
           return {
             time: Math.floor(candle.time / 1000) as any,
@@ -345,19 +351,21 @@ export default function CandlestickChart({
             // иначе совпадений нет и tooltip остаётся пустым.
             const barTime = String(m.time);
             const names = confirmedPatterns
-              .filter(p => String(Math.floor(candles[p.candleIndex].time / 1000)) === barTime)
+              .filter(p => String(Math.floor(candles[getMarkerCandleIndex(p)].time / 1000)) === barTime)
               .map(p => `${p.name} · ${Math.round(Math.min(100, Math.max(0, p.confidence)))}/100`);
             const label = names.length > 1 ? t(`Паттерны Нисона: ${names.join(' | ')}`) : (names[0] ? t(names[0]) : '');
             const cx = chart.timeScale().timeToCoordinate(m.time as any) ?? x;
             const anchorPattern = byTime.get(barTime)?.pattern ?? confirmedPatterns[0];
             const cy = candlestickSeries.priceToCoordinate(
-              anchorPattern.type === 'bullish'
-                ? candles[anchorPattern.candleIndex].low
-                : candles[anchorPattern.candleIndex].high,
+              getPriceDirection(anchorPattern) === 'bullish'
+                ? candles[getMarkerCandleIndex(anchorPattern)].low
+                : candles[getMarkerCandleIndex(anchorPattern)].high,
             ) ?? y;
             tipEl.innerHTML = `<b>${label}</b>`;
             tipEl.style.left = `${cx}px`;
-            tipEl.style.top = anchorPattern.type === 'bullish' ? `${cy + 36}px` : `${Math.max(4, cy - 10)}px`;
+            tipEl.style.top = getPriceDirection(anchorPattern) === 'bullish'
+              ? `${cy + 36}px`
+              : `${Math.max(4, cy - 10)}px`;
             if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
             tipEl.style.display = 'block';
           } else {

@@ -28,7 +28,10 @@ const tasuki = [
   c(106, 112.5, 105.5, 112),
   c(111.5, 112, 104.8, 105.2),
 ];
-const baby = [c(110, 110.5, 105, 105.2), c(103, 103.5, 102.5, 103), c(104.5, 110, 104.2, 109.5)];
+const baby = [
+  ...decliningHistory,
+  c(110, 110.5, 105, 105.2), c(103, 103.5, 102.5, 103), c(104.5, 110, 104.2, 109.5),
+];
 const gapPlay = [
   ...risingHistory,
   c(92, 100.3, 91.8, 100), c(100, 108.3, 99.8, 108),
@@ -63,11 +66,13 @@ const cryptoTasukiDown = [
   c(100.5, 106, 100, 105),
 ];
 const cryptoBabyBottom = [
+  ...decliningHistory,
   c(110, 110.5, 105, 105.2),
   c(104, 106, 103, 104.05),
   c(104.05, 110, 103.8, 109.5),
 ];
 const cryptoBabyTop = [
+  ...risingHistory,
   c(100, 106, 99.5, 105.8),
   c(106, 108, 104, 106.05),
   c(106.05, 106.2, 100, 100.5),
@@ -125,8 +130,14 @@ describe('Непрерывные аналоги всех ранее stock-only �
       .toBe('ПОКИНУТЫЙ МЛАДЕНЕЦ (НИЗ)');
     expect(PatternDetector.isAbandonedBaby(cryptoBabyTop, CRYPTO).name)
       .toBe('ПОКИНУТЫЙ МЛАДЕНЕЦ (ВЕРХ)');
-    const withoutNewLow = [cryptoBabyBottom[0], c(106, 107, 105.5, 106.05), cryptoBabyBottom[2]];
+    const withoutNewLow = [
+      ...decliningHistory,
+      cryptoBabyBottom[cryptoBabyBottom.length - 3],
+      c(106, 107, 105.5, 106.05),
+      cryptoBabyBottom[cryptoBabyBottom.length - 1],
+    ];
     expect(PatternDetector.isAbandonedBaby(withoutNewLow, CRYPTO).found).toBe(false);
+    expect(PatternDetector.isAbandonedBaby(cryptoBabyBottom.slice(-3), CRYPTO).found).toBe(false);
   });
 
   it('гэп на экстремумах заменяется закрытием за консолидацией', () => {

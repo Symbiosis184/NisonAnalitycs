@@ -67,11 +67,18 @@ export class Candle {
     return this.body < this.totalRange * 0.3;
   }
 
-  // P3-2: проектное ужесточение — строгие неравенства отсекают поглощение с
-  // равенством границ тел (в книге Нисона такое тоже поглощение). Поведение
-  // намеренно не меняем; зафиксировано как ограничение реализации.
-  isEngulfing(other: Candle): boolean {
-    return this.bodyTop > other.bodyTop && this.bodyBottom < other.bodyBottom;
+  /**
+   * Поглощение тел. По умолчанию используются строгие границы. Для акций Нисон
+   * допускает open второй свечи = close первой (ЗГ, рис. 3.31): в этом случае
+   * общая граница open/close может быть нестрогой, противоположная остаётся строгой.
+   */
+  isEngulfing(other: Candle, allowSameOpenClose: boolean = false): boolean {
+    const sharedOpenClose = allowSameOpenClose && this.open === other.close;
+    const topEngulfs = this.bodyTop > other.bodyTop ||
+      (sharedOpenClose && this.isBearish && this.bodyTop === other.bodyTop);
+    const bottomEngulfs = this.bodyBottom < other.bodyBottom ||
+      (sharedOpenClose && this.isBullish && this.bodyBottom === other.bodyBottom);
+    return topEngulfs && bottomEngulfs;
   }
 
   isInside(other: Candle): boolean {

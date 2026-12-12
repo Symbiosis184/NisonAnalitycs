@@ -1,7 +1,8 @@
 // Канон Нисона: цели — структурные уровни, а не индикаторы (гл. 4–6).
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Candle } from '../../utils/candle';
 import { collectSwingLevels, nearestStructuralTarget } from '../../utils/nison_targets';
+import { ZoneVoter } from '../../utils/zone_voter';
 
 function c(o: number, h: number, l: number, cl: number, v = 100): Candle {
   return new Candle({ time: 0, open: o, high: h, low: l, close: cl, volume: v });
@@ -34,6 +35,23 @@ describe('collectSwingLevels (структурные ориентиры по Н�
 });
 
 describe('nearestStructuralTarget', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('не отбрасывает явную книжную полосу только из-за strong=false', () => {
+    vi.spyOn(ZoneVoter, 'collect').mockReturnValue({
+      support: [],
+      resistance: [{
+        level: 50, votes: 1, strong: false, reasons: ['окно'], sources: ['window'],
+        touches: 0, halfWidth: 1, formedAt: 1,
+        bookBand: { lo: 49, hi: 51, role: 'resistance' },
+      }],
+    });
+    const target = nearestStructuralTarget(40, 'long', series.slice(0, -1), {
+      noiseFloor: 0.5, maxReward: 20, market: 'stock',
+    });
+    expect(target).toMatchObject({ level: 50, kind: 'zone' });
+  });
+
   it('лонг: цель — ближайший свинг-максимум выше шума', () => {
     const t = nearestStructuralTarget(40, 'long', series.slice(0, -1), { noiseFloor: 0.5, maxReward: 20 });
     expect(t).not.toBeNull();

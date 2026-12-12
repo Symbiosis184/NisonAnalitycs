@@ -41,19 +41,27 @@ function confirmedDirections(candles: Candle[]) {
     .map(p => p.priceDirection);
 }
 
-describe('Разрешение конфликта контекста молота и повешенного', () => {
-  it('медвежья реакция оставляет только медвежью стрелку после отката в major rally', () => {
+describe('Книжный контекст молота и модельно-специфическое подтверждение повешенного', () => {
+  it('завершённый молот не отменяется последующим подтверждением повешенного', () => {
     const candles = [
       ...majorTrendWithRecentPullback('up'),
       shadowCandle(),
       c(101.7, 102, 96, 96.5),
     ];
+    const shadowIndex = candles.length - 2;
+    const patterns = detectPatterns(candles, 'D', { market: 'stocks' });
+    const hammer = patterns.find(p => p.name.startsWith('МОЛОТ'));
+    const hangingMan = patterns.find(p => p.name.startsWith('ПОВЕШЕННЫЙ'));
 
+    expect(hammer?.priceDirection).toBe('bullish');
+    expect(hammer?.confirmationIndex).toBe(shadowIndex);
+    expect(hangingMan?.priceDirection).toBe('bearish');
+    expect(hangingMan?.confirmationIndex).toBe(candles.length - 1);
+    expect(confirmedDirections(candles)).toContain('bullish');
     expect(confirmedDirections(candles)).toContain('bearish');
-    expect(confirmedDirections(candles)).not.toContain('bullish');
   });
 
-  it('бычья реакция оставляет только бычью стрелку после отскока в major decline', () => {
+  it('бычье закрытие подтверждает молот, но не медвежий повешенный', () => {
     const candles = [
       ...majorTrendWithRecentPullback('down'),
       shadowCandle(),

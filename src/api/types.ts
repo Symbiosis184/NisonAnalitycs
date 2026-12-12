@@ -47,9 +47,9 @@ export interface PatternDTO {
   candleIndex: number;
   confidence: number;
   confirmed: boolean;
-  /** Ценовое подтверждение для стрелки на графике; не заменяет статус модели. */
+  /** Направленная стрелка доступна после книжного завершения/подтверждения модели. */
   priceConfirmed?: boolean;
-  /** Направление стрелки; позволяет показать подтверждённый дожи без смены типа. */
+  /** Направление стрелки; у нейтральных моделей отсутствует. */
   priceDirection?: 'bullish' | 'bearish';
   hasVolume: boolean;
   atLevel: boolean;
@@ -60,6 +60,8 @@ export interface PatternDTO {
    * null — если подтверждения ещё нет (pending).
    */
   confirmedTime?: number | null;
+  /** Абсолютный индекс фактического бара подтверждения; null у pending. */
+  confirmationIndex?: number | null;
 }
 
 /** Торговый сигнал (из SignalGenerator) */
@@ -71,6 +73,9 @@ export interface SignalDTO {
   target: number;
   risk: number;
   rr: number;
+  /** Плановые издержки цикла в R и RR после издержек (execution-политика). */
+  cost_r?: number;
+  net_rr?: number;
   quality: number;
   timestamp: number;
   /** openTime бара входа; у pending — последнего бара формации. */

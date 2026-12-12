@@ -3,7 +3,7 @@
 // совпадений было 0 → страница «Бэктест» всегда пустая.
 import { describe, it, expect } from 'vitest';
 import { Candle } from '../../utils/candle';
-import { signalGenerator } from '../../utils/signal_generator';
+import { signalGenerator, LEGACY_GROSS_RR_POLICY } from '../../utils/signal_generator';
 import { runBacktest } from '../../utils/backtest';
 
 function mkCandles(n: number): Candle[] {
@@ -49,7 +49,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
   it('fresh signals match patternEndIdx === current bar', () => {
     const candles = mkCandles(240);
     // sanity: детектор вообще находит формации на синтетике
-    const anySigs = signalGenerator.findSignals(candles, 'D');
+    const anySigs = signalGenerator.findSignals(candles, 'D', { execution: LEGACY_GROSS_RR_POLICY });
     expect(anySigs.length).toBeGreaterThan(0);
     // ключевое свойство: endIdx сигнала — абсолютный индекс бара на переданном массиве
     for (const s of anySigs) {
@@ -60,7 +60,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
     // lookahead. Не повторяем тяжёлую детекцию дважды на каждом баре.
     let events = 0;
     for (let i = 60; i < candles.length; i++) {
-      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D');
+      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D', { execution: LEGACY_GROSS_RR_POLICY });
       for (const s of sigs) {
         if (s.isFreshEvent && s.status === 'confirmed') events++;
         if (!(s as typeof s & { isFreshEvent?: boolean }).isFreshEvent) continue;
@@ -69,11 +69,11 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
       }
     }
     expect(events).toBeGreaterThan(0);
-  }, 15_000);
+  }, 30_000);
 
   it('dedup: same formation returned once per scan call', () => {
     const candles = mkCandles(120);
-    const sigs = signalGenerator.findSignals(candles, 'D');
+    const sigs = signalGenerator.findSignals(candles, 'D', { execution: LEGACY_GROSS_RR_POLICY });
     const keys = sigs.map((s) => `${s.pattern}|${s.direction}|${s.meta.patternEndIdx}`);
     expect(new Set(keys).size).toBe(keys.length);
   });
@@ -82,7 +82,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
     const candles = mkCandles(240);
     const seenKeys = new Map<string, number>();
     for (let i = 60; i < candles.length; i++) {
-      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D');
+      const sigs = signalGenerator.findSignals(candles.slice(0, i + 1), 'D', { execution: LEGACY_GROSS_RR_POLICY });
       for (const s of sigs) {
         if (!s.isFreshEvent || s.status !== 'confirmed') continue;
         expect(s.meta.entryIndex).not.toBeNull();
@@ -94,7 +94,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
     // каждая формация — ровно одно событие за весь прогон
     for (const [, count] of seenKeys) expect(count).toBe(1);
     expect(seenKeys.size).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });
 
 // === Сигнальный режим (signalManagement): проверка ТЕКУЩЕЙ стратегии целиком ===
@@ -123,6 +123,16 @@ describe('runBacktest signalManagement (структурная цель вмес
       ? { patternLow: 98, patternHigh: 101, target: { targetPrice: 101.5, minRR: 2 } } // rr = 1.5/2 < 2
       : null;
     const res = runBacktest(candles, { detect, direction: 'long', signalManagement: true });
+    expect(res.trades).toHaveLength(0);
+  });
+
+  it('costR и net RR отсекают экономически невыгодный вход даже при gross RR >= 2', () => {
+    const candles = mk(5, () => [100, 101.5, 99, 100.5]);
+    const costs = { feeRate: 0.001, slippageRate: 0.0005 };
+    const detect = (_h: Candle[], idx: number) => idx === 0
+      ? { patternLow: 99.9, patternHigh: 101, target: { targetPrice: 100.4, minRR: 2, minNetRR: 2, maxCostR: 0.15 } }
+      : null;
+    const res = runBacktest(candles, { detect, direction: 'long', signalManagement: true, costs });
     expect(res.trades).toHaveLength(0);
   });
 

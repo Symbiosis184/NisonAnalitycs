@@ -18,6 +18,42 @@ export function cycleCostFraction(costs: CostModel = DEFAULT_COSTS): number {
 }
 
 /**
+ * Плановые издержки полного цикла в единицах первоначального риска.
+ * Это execution-метрика проекта, а не правило обнаружения модели Нисона.
+ */
+export function plannedCostR(
+  entryPrice: number,
+  stopLoss: number,
+  costs: CostModel = DEFAULT_COSTS,
+): number {
+  const riskFraction = Math.abs(entryPrice - stopLoss) / entryPrice;
+  const cycleFraction = cycleCostFraction(costs);
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(stopLoss) || stopLoss <= 0
+    || !(riskFraction > 0) || !Number.isFinite(cycleFraction) || cycleFraction < 0) return NaN;
+  return cycleFraction / riskFraction;
+}
+
+/**
+ * Соотношение прибыли цели и полного убытка стопа после издержек.
+ * При достижении цели результат = grossRR − costR; при стопе = −1 − costR.
+ */
+export function plannedNetRewardRisk(
+  direction: 'long' | 'short',
+  entryPrice: number,
+  stopLoss: number,
+  target: number,
+  costs: CostModel = DEFAULT_COSTS,
+): number {
+  const riskDistance = direction === 'long' ? entryPrice - stopLoss : stopLoss - entryPrice;
+  const rewardDistance = direction === 'long' ? target - entryPrice : entryPrice - target;
+  const costR = plannedCostR(entryPrice, stopLoss, costs);
+  if (!Number.isFinite(target) || target <= 0 || !(riskDistance > 0) || !(rewardDistance > 0)
+    || !Number.isFinite(costR)) return NaN;
+  const grossRR = rewardDistance / riskDistance;
+  return (grossRR - costR) / (1 + costR);
+}
+
+/**
  * Процентный эффект издержек на сделку: -(fee+slip) на вход и -(fee+slip) на выход.
  * Возвращает отрицательное число (потеря в % от цены входа), NaN при некорректных ценах.
  */

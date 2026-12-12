@@ -1,4 +1,4 @@
-// ЗАДАЧА 8 (опциональная, за флагом): дожи как книжный источник зон.
+// Дожи как книжный источник зон, включённый по умолчанию.
 // Книга (ЯС гл. 8): «Дожи иногда задают зоны поддержки и сопротивления,
 // особенно если образуются в районе значимых вершин и оснований» (рис. 8.17–8.18).
 // ЗГ гл. 2, рис. 2.37: максимум дожи (конец верхней тени) нередко становится
@@ -31,16 +31,16 @@ const dojiAtSwingLowHistory = (): Candle[] => {
   return h;
 };
 
-describe('Задача 8: дожи как зоны S/R (флаг dojiZones, по умолчанию выключен)', () => {
+describe('Дожи как зоны S/R, включённые по умолчанию', () => {
   beforeEach(() => ZoneVoter.clearCache());
 
-  it('по умолчанию (без флага) source doji отсутствует', () => {
+  it('по умолчанию дожи у значимого основания создаёт источник поддержки', () => {
     const res = ZoneVoter.collect(115, dojiAtSwingLowHistory(), 'swing');
     const all = [...res.support, ...res.resistance];
-    expect(all.some((z) => (z as any).source === 'doji')).toBe(false);
+    expect(all.some((z) => z.sources.includes('doji'))).toBe(true);
   });
 
-  it('с флагом: дожи у значимого основания → поддержка [low…тело] (ЯС гл. 8)', () => {
+  it('геометрия: дожи у значимого основания → поддержка [low…тело] (ЯС гл. 8)', () => {
     // Тест проверяет ГЕОМЕТРИЮ источника дожи напрямую (задача 8); в полный
     // collect() зона может не попадать из-за проектных порогов значимости
     // (minTouches/votes) и лимита MAX_ZONES_PER_SIDE — это не книжное правило.
@@ -72,6 +72,6 @@ describe('Задача 8: дожи как зоны S/R (флаг dojiZones, по
     }
     const res = ZoneVoter.collect(100, flat, 'swing', 'crypto', { dojiZones: true });
     const all = [...res.support, ...res.resistance];
-    expect(all.some((z) => (z as any).source === 'doji')).toBe(false);
+    expect(all.some((z) => z.sources.includes('doji'))).toBe(false);
   });
 });

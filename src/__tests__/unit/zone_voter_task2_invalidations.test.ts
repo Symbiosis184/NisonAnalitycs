@@ -47,31 +47,32 @@ describe('Задача 2: книжная полоса после пробоя п
     mk(50, 98.8, 99.2, 98.5, 99.0),                      // цена ниже зоны
   ];
 
-  it('после закрытия ниже дальней границы зона НЕ выдаётся как поддержка', () => {
-    const lastClose = brokenSupportHistory[brokenSupportHistory.length - 1].close;
-    const zones = ZoneVoter.collect(lastClose, brokenSupportHistory, 'swing');
-    const lb = zones.support.filter((z) => z.sources.includes('long-body'));
-    expect(lb.length).toBe(0);
+  it('после закрытия ниже дальней границы поддержка меняет роль ещё до возврата', () => {
+    const hist = brokenSupportHistory.slice(0, 41);
+    const lastClose = hist[hist.length - 1].close;
+    const zones = ZoneVoter.collect(lastClose, hist, 'swing');
+    expect(zones.support.some((z) => z.sources.includes('long-body') && z.bookBand?.lo === 99.5)).toBe(false);
+    const flipped = zones.resistance.find((z) => z.sources.includes('long-body') && z.bookBand?.lo === 99.5);
+    expect(flipped).toBeDefined();
+    expect(flipped!.reasons.some(r => r.includes('возврата ещё не было'))).toBe(true);
   });
 
-  it('после возврата снизу и удержания над зоной — полярность: зона становится сопротивлением', () => {
-    // Добавляем возврат к зоне и удержание сверху: high касается зоны, close > 101.5
+  it('возврат снизу и удержание ниже зоны отдельно подтверждают сопротивление', () => {
     const hist = [
       ...brokenSupportHistory.slice(0, 46), // до пробоя включительно
-      mk(47, 98.0, 98.5, 97.8, 98.2),       // ниже
-      mk(48, 98.2, 98.8, 98.0, 98.5),       // ниже
-      mk(49, 98.5, 99.0, 98.2, 98.8),       // ниже
-      mk(50, 98.8, 99.5, 98.5, 99.2),       // ниже
-      mk(51, 99.2, 100.0, 99.0, 99.8),      // возврат в зону (high 100 ∈ [99.5..101.5])
-      mk(52, 99.8, 102.0, 99.5, 101.8),     // УДЕРЖАНИЕ: high коснулся зоны, close > 101.5
-      mk(53, 101.8, 102.2, 101.5, 102.0),   // выше зоны
-      mk(54, 102.0, 102.5, 101.8, 102.2),   // выше зоны
-      mk(55, 102.2, 102.8, 102.0, 102.5),   // выше зоны
+      mk(47, 98.0, 98.5, 97.8, 98.2),
+      mk(48, 98.2, 98.8, 98.0, 98.5),
+      mk(49, 98.5, 99.0, 98.2, 98.8),
+      mk(50, 98.8, 99.2, 98.5, 99.0),
+      mk(51, 99.0, 100.0, 98.8, 99.2),      // возврат в зону, close остаётся ниже 99.5
+      mk(52, 99.2, 99.4, 98.5, 98.8),       // удержание ниже зоны
+      mk(53, 98.8, 99.1, 98.2, 98.5),
     ];
     const lastClose = hist[hist.length - 1].close;
     const zones = ZoneVoter.collect(lastClose, hist, 'swing');
-    const lb = zones.resistance.filter((z) => z.sources.includes('long-body'));
-    expect(lb.length).toBe(1);
-    expect(lb[0].reasons.some((r) => /полярность.*ЯС гл\. 11/.test(r))).toBe(true);
+    const flipped = zones.resistance.find((z) => z.sources.includes('long-body') && z.bookBand?.lo === 99.5);
+    expect(flipped).toBeDefined();
+    expect(flipped!.touches).toBe(1);
+    expect(flipped!.reasons.some(r => r.includes('возврат подтвердил удержание'))).toBe(true);
   });
 });

@@ -92,12 +92,16 @@ export function threeLineBreak(points: ClosePoint[]): ThreeLineBreakLine[] {
       const reversalBelow = Math.min(
         ...relevant.flatMap(line => [line.startPrice, line.endPrice]),
       );
-      if (point.close < reversalBelow) pushLine(point, last.endPrice, 'down', true);
+      // ЗГ, правила построения three-line break: чёрная разворотная линия
+      // начинается от ОСНОВАНИЯ самой высокой белой линии, а не от её вершины.
+      if (point.close < reversalBelow) pushLine(point, last.startPrice, 'down', true);
     } else {
       const reversalAbove = Math.max(
         ...relevant.flatMap(line => [line.startPrice, line.endPrice]),
       );
-      if (point.close > reversalAbove) pushLine(point, last.endPrice, 'up', true);
+      // Зеркально: белая разворотная линия начинается от ВЕРШИНЫ самой
+      // низкой чёрной линии, то есть от last.startPrice в текущем представлении.
+      if (point.close > reversalAbove) pushLine(point, last.startPrice, 'up', true);
     }
   }
   return lines;
@@ -254,6 +258,9 @@ export function kagi(
     if (direction === null) {
       if (Math.abs(point.close - anchorPrice) < thresholdAt(anchorPrice)) continue;
       direction = point.close > anchorPrice ? 'up' : 'down';
+      // ЗГ, правила 1–2: первая восходящая линия — толстая «янь»,
+      // первая нисходящая — тонкая «инь».
+      style = direction === 'up' ? 'yang' : 'yin';
       pushSegment(point, anchorPrice, direction, false);
       anchorTime = point.time;
       anchorPrice = point.close;
@@ -282,4 +289,151 @@ export function kagi(
     anchorPrice = point.close;
   }
   return segments;
+}
+
+export interface KagiPivot {
+  /** Время закрытия, на котором экстремум действительно был сформирован. */
+  time: number;
+  price: number;
+  kind: 'shoulder' | 'waist';
+  segmentIndex: number;
+}
+
+/**
+ * Плечи и талии становятся известны на развороте, но относятся ко времени
+ * начала разворотного отрезка — к закрытию, сформировавшему сам экстремум.
+ */
+export function kagiPivots(segments: readonly KagiSegment[]): KagiPivot[] {
+  return segments.flatMap((segment, segmentIndex) => segment.reversal
+    ? [{
+        time: segment.startTime,
+        price: segment.startPrice,
+        kind: segment.direction === 'down' ? 'shoulder' as const : 'waist' as const,
+        segmentIndex,
+      }]
+    : []);
+}
+
+export interface KagiLevelBreak {
+  time: number;
+  direction: ChartDirection;
+  levels: number;
+  /** Крайний из пробитых уровней; пересечение происходит внутри отрезка. */
+  price: number;
+  close: number;
+  segmentIndex: number;
+}
+
+/**
+ * Подтверждение Нисона прорывом N предыдущих плеч или талий. Это не отдельная
+ * торговая стрелка: событие лишь фиксирует фактический многоуровневый прорыв.
+ */
+export function kagiMultiLevelBreaks(
+  segments: readonly KagiSegment[],
+  levels: number = 2,
+): KagiLevelBreak[] {
+  if (!Number.isInteger(levels) || levels < 1) {
+    throw new RangeError('Число уровней Kagi должно быть положительным целым числом');
+  }
+  const events: KagiLevelBreak[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i];
+    const kind = segment.direction === 'up' ? 'shoulder' : 'waist';
+    const previous = kagiPivots(segments.slice(0, i))
+      .filter(pivot => pivot.kind === kind)
+      .slice(-levels);
+    if (previous.length < levels) continue;
+    const boundary = segment.direction === 'up'
+      ? Math.max(...previous.map(pivot => pivot.price))
+      : Math.min(...previous.map(pivot => pivot.price));
+    const crossed = segment.direction === 'up'
+      ? segment.startPrice <= boundary && segment.endPrice > boundary
+      : segment.startPrice >= boundary && segment.endPrice < boundary;
+    if (!crossed) continue;
+    events.push({
+      time: segment.endTime,
+      direction: segment.direction,
+      levels,
+      price: boundary,
+      close: segment.endPrice,
+      segmentIndex: i,
+    });
+  }
+  return events;
+}
+
+export interface KagiLogicalLine {
+  startTime: number;
+  endTime: number;
+  startPrice: number;
+  endPrice: number;
+  direction: ChartDirection;
+  /** Линия завершена только после появления следующего разворотного отрезка. */
+  completed: boolean;
+  /** Закрытие следующего разворота: не раньше этого момента линия завершена. */
+  availableAt: number | null;
+}
+
+/** Объединяет продления и части разной толщины в одну вертикальную линию Kagi. */
+export function kagiLogicalLines(segments: readonly KagiSegment[]): KagiLogicalLine[] {
+  const lines: KagiLogicalLine[] = [];
+  for (const segment of segments) {
+    const current = lines[lines.length - 1];
+    if (!current || segment.reversal) {
+      if (current) {
+        current.completed = true;
+        current.availableAt = segment.endTime;
+      }
+      lines.push({
+        startTime: segment.startTime,
+        endTime: segment.endTime,
+        startPrice: segment.startPrice,
+        endPrice: segment.endPrice,
+        direction: segment.direction,
+        completed: false,
+        availableAt: null,
+      });
+    } else {
+      current.endTime = segment.endTime;
+      current.endPrice = segment.endPrice;
+    }
+  }
+  return lines;
+}
+
+export interface KagiMidpointLevel {
+  /** Время экстремума, завершившего ценовой диапазон линии. */
+  formedAt: number;
+  /** Время следующего разворота, когда завершение линии стало известно. */
+  availableAt: number;
+  price: number;
+  length: number;
+  direction: ChartDirection;
+  role: 'support' | 'resistance';
+}
+
+/**
+ * Середина завершённой длинной линии: после восходящей — потенциальная
+ * поддержка, после нисходящей — потенциальное сопротивление. Нисон не задаёт
+ * числовой критерий длины, поэтому minLength — явный параметр вызывающего кода.
+ */
+export function kagiLongLineMidpoints(
+  segments: readonly KagiSegment[],
+  minLength: number,
+): KagiMidpointLevel[] {
+  if (!Number.isFinite(minLength) || minLength < 0) {
+    throw new RangeError('Минимальная длина линии Kagi не может быть отрицательной');
+  }
+  return kagiLogicalLines(segments).flatMap(line => {
+    const length = Math.abs(line.endPrice - line.startPrice);
+    if (!line.completed || line.availableAt === null || length < minLength) return [];
+    return [{
+      formedAt: line.endTime,
+      availableAt: line.availableAt,
+      price: (line.startPrice + line.endPrice) / 2,
+      length,
+      direction: line.direction,
+      role: line.direction === 'up' ? 'support' as const : 'resistance' as const,
+    }];
+  });
 }

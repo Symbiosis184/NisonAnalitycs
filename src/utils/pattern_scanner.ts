@@ -35,7 +35,8 @@ const CONTEXT_ONLY_IDS = new Set<PatternId>([
   'LEVEL_TEST_BULL', 'LEVEL_TEST_BEAR',
   'TREND_PULLBACK_WHITE', 'TREND_PULLBACK_BLACK',
   'CONSOLIDATION_BREAKOUT_BULL', 'CONSOLIDATION_BREAKOUT_BEAR',
-  'ADVANCE_BLOCK', 'STALLED',
+  'ADVANCE_BLOCK', 'STALLED', 'TRI_STAR_TOP', 'TRI_STAR_BOTTOM',
+  'RECORD_SESSION_HIGHS', 'RECORD_SESSION_LOWS',
 ]);
 
 /** Тип модели по стабильному ID, а не по случайным совпадениям подстрок. */
@@ -49,7 +50,9 @@ export function patternDirection(name: string): CandidateDirection {
 
   const bearish = new Set<PatternId>([
     'HANGING_MAN', 'SHOOTING_STAR', 'BEARISH_ENGULFING', 'DARK_CLOUD_COVER',
-    'EVENING_STAR', 'EVENING_DOJI_STAR', 'ABANDONED_BABY_TOP',
+    'EVENING_STAR', 'EVENING_DOJI_STAR', 'DOJI_STAR_TOP', 'ABANDONED_BABY_TOP',
+    'THREE_BUDDHA_TOP', 'GAPPING_DOJI_DOWN', 'COLLAPSING_DOJI_STAR',
+    'TWO_BLACK_GAPPING', 'THREE_WINDOWS_UP', 'DUMPLING_TOP',
     'THREE_BLACK_CROWS', 'THREE_IDENTICAL_CROWS', 'TWO_CROWS', 'THREE_MOUNTAINS',
     'TOWER_TOP', 'BEAR_HARAMI', 'BEAR_HARAMI_CROSS', 'TWEEZER_TOP',
     'BELT_HOLD_BEAR', 'COUNTERATTACK_BEAR', 'SEPARATING_LINE_BEAR',
@@ -93,6 +96,7 @@ export function scanPatternCandidates(
       PatternDetector.isTrendPullbackCandle(closed),
       PatternDetector.isKeyReversal(closed),
       PatternDetector.isConsolidationBreakout(closed),
+      PatternDetector.isRecordSessions(closed),
     ];
 
     if (i > 0) {
@@ -114,18 +118,20 @@ export function scanPatternCandidates(
         PatternDetector.isSeparatingLines(previous, candle, history),
         PatternDetector.isNeckFamily(previous, candle, history, context),
         PatternDetector.isLastEngulfing(previous, candle, history),
+        PatternDetector.isDojiStar(previous, candle, history, context),
+        PatternDetector.isGappingDoji(previous, candle, history, context),
       );
 
-      // Пинцет может формироваться не только на соседних сессиях. В границы
-      // включаются промежуточные свечи, чтобы stop/confirmation использовали
-      // фактический диапазон всей наблюдаемой формации.
+      // Пинцет может формироваться не только на соседних сессиях. Промежуточные
+      // свечи участвуют и в проверке непробитого уровня, и в фактических границах.
       for (let lag = 2; lag <= TWEEZER_MAX_SESSION_GAP && lag <= i; lag++) {
         const firstIndex = i - lag;
         const first = candles[firstIndex];
         const priorToFirst = candles.slice(0, firstIndex);
-        const bottom = PatternDetector.isTweezerBottom(first, candle, priorToFirst, context);
+        const intermediate = candles.slice(firstIndex + 1, i);
+        const bottom = PatternDetector.isTweezerBottom(first, candle, priorToFirst, context, intermediate);
         if (bottom.found) checks.push({ ...bottom, formationSize: lag + 1 });
-        const top = PatternDetector.isTweezerTop(first, candle, priorToFirst, context);
+        const top = PatternDetector.isTweezerTop(first, candle, priorToFirst, context, intermediate);
         if (top.found) checks.push({ ...top, formationSize: lag + 1 });
       }
     }
@@ -141,15 +147,21 @@ export function scanPatternCandidates(
         PatternDetector.isTwoCrows(closed, context),
         PatternDetector.isAbandonedBaby(closed, context),
         PatternDetector.isTasuki(closed, context),
-        PatternDetector.isDoubleThrustingBull(closed),
+        PatternDetector.isTriStar(closed, context),
+        PatternDetector.isUniqueThreeRiverBottom(closed),
+        PatternDetector.isTwoBlackGapping(closed, context),
+        PatternDetector.isCollapsingDojiStar(closed, context),
+        PatternDetector.isThreeWindows(closed, context),
+        PatternDetector.isDumplingTop(closed, context),
+        PatternDetector.isFryPanBottom(closed, context),
         PatternDetector.isGappingSideBySide(closed, context),
         PatternDetector.isTowerTop(closed),
         PatternDetector.isTowerBottom(closed),
-        PatternDetector.isThreeMountains(closed),
+        PatternDetector.isThreeMountains(closed, context),
         PatternDetector.isThreeRivers(closed),
       );
     }
-    if (i >= 3) checks.push(PatternDetector.isMatHold(closed));
+    if (i >= 3) checks.push(PatternDetector.isMatHold(closed, context));
     // Минимальная книжная формация: импульс + две малые + подтверждение.
     if (i >= 3) {
       checks.push(
@@ -164,7 +176,7 @@ export function scanPatternCandidates(
       const bounds = PatternDetector.getFormationBounds(
         check.name,
         candles,
-        i,
+        check.endIndex ?? i,
         check.formationSize,
       );
       const direction = patternDirection(check.name);
@@ -182,8 +194,18 @@ export function scanPatternCandidates(
     }
   }
 
+  const completedStarStarts = new Set(
+    found
+      .filter(candidate => ['MORNING_STAR', 'EVENING_STAR', 'MORNING_DOJI_STAR', 'EVENING_DOJI_STAR']
+        .includes(getPatternId(candidate.name) ?? ''))
+      .map(candidate => candidate.patternStartIdx),
+  );
   const unique = new Map<string, PatternCandidate>();
   for (const candidate of found) {
+    const id = getPatternId(candidate.name);
+    if ((id === 'DOJI_STAR_TOP' || id === 'DOJI_STAR_BOTTOM') && completedStarStarts.has(candidate.patternStartIdx)) {
+      continue; // Полноценная утренняя/вечерняя звезда заменяет незавершённый дубль.
+    }
     const key = `${candidate.name}|${candidate.patternEndIdx}`;
     // Для пинцетов приоритет у ближайшей пары; дальние дубли не перезаписывают её.
     if (!unique.has(key)) unique.set(key, candidate);

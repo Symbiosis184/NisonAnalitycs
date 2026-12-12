@@ -31,20 +31,22 @@ describe('Рыночная геометра завесы, просвета и с
   const up = zig(24, 100, 3, true);
   const down = zig(24, 200, 3, false);
 
-  it('завеса на акциях требует открытие выше максимума первой свечи', () => {
+  it('завеса на акциях допускает открытие выше close, а не только выше high', () => {
     const first = c(100, 111, 99.5, 110);
     const second = c(110.5, 112, 101, 102);
-    expect(PatternDetector.isDarkCloudCover(first, second, up, STOCKS).found).toBe(false);
+    expect(PatternDetector.isDarkCloudCover(first, second, up, STOCKS).found).toBe(true);
     expect(PatternDetector.isDarkCloudCover(first, second, up, CRYPTO).found).toBe(true);
     expect(PatternDetector.isDarkCloudCover(first, c(111.5, 112, 101, 102), up, STOCKS).found).toBe(true);
+    expect(PatternDetector.isDarkCloudCover(first, c(110, 112, 101, 102), up, STOCKS).found).toBe(false);
   });
 
-  it('просвет на акциях требует открытие ниже предыдущего закрытия', () => {
+  it('просвет на акциях требует открытие ниже предыдущего минимума', () => {
     const first = c(110, 110.5, 99, 100);
     const second = c(100, 109, 99.5, 108);
     expect(PatternDetector.isPiercingPattern(first, second, down, STOCKS).found).toBe(false);
     expect(PatternDetector.isPiercingPattern(first, second, down, CRYPTO).found).toBe(true);
-    expect(PatternDetector.isPiercingPattern(first, c(99.5, 109, 99, 108), down, STOCKS).found).toBe(true);
+    expect(PatternDetector.isPiercingPattern(first, c(99.5, 109, 99, 108), down, STOCKS).found).toBe(false);
+    expect(PatternDetector.isPiercingPattern(first, c(98.5, 109, 98, 108), down, STOCKS).found).toBe(true);
   });
 
   it('семья шеи на акциях не принимает непрерывное открытие по закрытию', () => {
@@ -53,6 +55,15 @@ describe('Рыночная геометра завесы, просвета и с
     expect(PatternDetector.isNeckFamily(black, white, down, STOCKS).found).toBe(false);
     expect(PatternDetector.isNeckFamily(black, white, down, CRYPTO).found).toBe(true);
     expect(PatternDetector.isNeckFamily(black, c(130.2, 130.9, 130.1, 130.8), down, STOCKS).found).toBe(true);
+  });
+
+  it('поглощение на акциях принимает open второй свечи равный close первой', () => {
+    const firstBlack = c(102, 102.5, 99, 100);
+    const secondWhite = c(100, 104, 99, 103);
+    expect(PatternDetector.isBullishEngulfing(firstBlack, secondWhite, down, STOCKS).found).toBe(true);
+    const firstWhite = c(100, 103, 99.5, 102);
+    const secondBlack = c(102, 102.5, 98, 99);
+    expect(PatternDetector.isBearishEngulfing(firstWhite, secondBlack, up, STOCKS).found).toBe(true);
   });
 });
 
@@ -81,13 +92,21 @@ describe('Книжный разрыв тел звёзд на акциях и н�
     expect(scanPatternCandidates(morning, { context: CRYPTO }).some(p => p.name.startsWith('УТРЕННЯЯ'))).toBe(true);
   });
 
-  it('вечерняя звезда: акции отклоняют тело второй свечи внутри первого тела', () => {
-    expect(PatternDetector.isEveningStar(evening, STOCKS).found).toBe(false);
+  it('вечерняя звезда: на акциях тела могут пересекаться', () => {
+    expect(PatternDetector.isEveningStar(evening, STOCKS).found).toBe(true);
     expect(PatternDetector.isEveningStar(evening, CRYPTO).found).toBe(true);
     const gapped = evening.map((bar, i) => i === evening.length - 2
       ? c(109.2, 109.6, 109.1, 109.5)
       : bar);
     expect(PatternDetector.isEveningStar(gapped, STOCKS).found).toBe(true);
+  });
+
+  it('вечерняя звезда допускает маленькое третье тело при глубоком проникновении', () => {
+    const smallThird = evening.map((bar, i) => i === evening.length - 1
+      ? c(108.8, 109.2, 103.5, 104)
+      : bar);
+    expect(smallThird[smallThird.length - 1].body).toBeLessThan(6);
+    expect(PatternDetector.isEveningStar(smallThird, STOCKS).found).toBe(true);
   });
 });
 
@@ -150,7 +169,14 @@ describe('Альтернативные условия завершения уд�
     ];
     const last = candles[candles.length - 1];
     expect(last.close).toBeLessThan(base + 10);
-    expect(PatternDetector.isMatHold(candles).found).toBe(true);
+    expect(PatternDetector.isMatHold(candles, CRYPTO).found).toBe(true);
+    expect(PatternDetector.isMatHold(candles, STOCKS).found).toBe(false);
+
+    const gapped = candles.map((bar, i) => i === candles.length - 3
+      ? c(base + 10.15, base + 10.2, base + 9.9, base + 10.05)
+      : bar);
+    expect(PatternDetector.isMatHold(gapped, STOCKS).found).toBe(true);
+    expect(PatternDetector.isMatHold(gapped, STOCKS).name).toContain('ГЭП ВВЕРХ');
   });
 });
 

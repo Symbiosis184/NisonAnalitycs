@@ -23,29 +23,30 @@ function bullishEngulfing(candles: Candle[]) {
     .find(p => p.name.startsWith('БЫЧЬЕ ПОГЛОЩЕНИЕ'));
 }
 
-describe('Ценовое подтверждение стрелки отделено от завершения книжной модели', () => {
-  it('завершённое поглощение на последнем баре известно, но преждевременной стрелки нет', () => {
+describe('Стрелка завершённой модели не ждёт универсальной ценовой реакции', () => {
+  it('завершённое поглощение получает бычью стрелку на собственном последнем баре', () => {
     const result = bullishEngulfing(engulfing);
 
     expect(result?.status).toBe('confirmed');
     expect(result?.confirmed).toBe(true);
     expect(result?.confirmationIndex).toBe(engulfing.length - 1);
-    expect(result?.priceConfirmed).toBe(false);
-    expect(result?.priceDirection).toBeUndefined();
+    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.priceDirection).toBe('bullish');
   });
 
-  it('обратная реакция внутри диапазона не создаёт бычью стрелку и не отменяет книжную модель', () => {
+  it('обратная реакция не отменяет завершённую модель и не переносит её стрелку', () => {
     const result = bullishEngulfing([
       ...engulfing,
       c(109, 109.8, 106, 107),
     ]);
 
     expect(result?.status).toBe('confirmed');
-    expect(result?.priceConfirmed).toBe(false);
-    expect(result?.priceDirection).toBeUndefined();
+    expect(result?.priceConfirmed).toBe(true);
+    expect(result?.priceDirection).toBe('bullish');
+    expect(result?.confirmationIndex).toBe(engulfing.length - 1);
   });
 
-  it('закрытие следующей свечи выше формации включает стрелку без переноса времени завершения модели', () => {
+  it('закрытие выше формации не является обязательным и не переносит время завершения', () => {
     const result = bullishEngulfing([
       ...engulfing,
       c(109.5, 111.5, 109, 111),

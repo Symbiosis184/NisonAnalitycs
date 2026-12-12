@@ -57,6 +57,48 @@ export function resolveSignalLifecycle(
   const nextIndex = idx + 1;
   const next = candles[nextIndex];
 
+  if (id === 'GAPPING_DOJI_DOWN' || id === 'GAPPING_DOJI_UP') {
+    const first = candles[idx - 1];
+    const midpoint = (first.open + first.close) / 2;
+    if (id === 'GAPPING_DOJI_DOWN') {
+      if (next.isBullish && next.close > midpoint) return state('invalidated', nextIndex);
+      return next.isBearish && next.close < patternCandle.close
+        ? state('confirmed', nextIndex) : state('expired', nextIndex);
+    }
+    if (next.isBearish && next.close < midpoint) return state('invalidated', nextIndex);
+    return next.isBullish && next.close > patternCandle.close
+      ? state('confirmed', nextIndex) : state('expired', nextIndex);
+  }
+
+  if (id === 'THREE_WINDOWS_UP' || id === 'THREE_WINDOWS_DOWN') {
+    // ЗГ «Три окна»: предпочтительное подтверждение — закрытие через последнее окно.
+    const boundary = id === 'THREE_WINDOWS_UP' ? candles[idx - 1].high : candles[idx - 1].low;
+    for (let i = nextIndex; i <= lastClosedIdx; i++) {
+      if (id === 'THREE_WINDOWS_UP' && candles[i].close < boundary) return state('confirmed', i);
+      if (id === 'THREE_WINDOWS_DOWN' && candles[i].close > boundary) return state('confirmed', i);
+    }
+    return state('pending', null);
+  }
+
+  if (id === 'DOJI_STAR_TOP' || id === 'DOJI_STAR_BOTTOM') {
+    // ЯС гл. 5: ждать одну–две следующие свечи. Подтверждение должно войти
+    // в тело первой длинной свечи; свеча прежнего цвета отменяет предупреждение.
+    const first = candles[idx - 1];
+    const midpoint = (first.open + first.close) / 2;
+    const lastWaitIndex = Math.min(lastClosedIdx, idx + 2);
+    for (let i = nextIndex; i <= lastWaitIndex; i++) {
+      const candle = candles[i];
+      if (id === 'DOJI_STAR_TOP') {
+        if (candle.isBearish && candle.close < midpoint) return state('confirmed', i);
+        if (candle.isBullish) return state('invalidated', i);
+      } else {
+        if (candle.isBullish && candle.close > midpoint) return state('confirmed', i);
+        if (candle.isBearish) return state('invalidated', i);
+      }
+    }
+    return lastClosedIdx >= idx + 2 ? state('expired', idx + 2) : state('pending', null);
+  }
+
   if (id === 'INVERTED_HAMMER') {
     // ЯС гл. 5 и глоссарий: гэп открытия выше тела либо белая свеча с более
     // высоким закрытием подтверждают бычий характер в следующей сессии.

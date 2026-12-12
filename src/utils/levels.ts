@@ -9,8 +9,13 @@ import { Candle } from './candle';
 export interface SwingPoint {
   level: number;
   type: 'high' | 'low';
+  /** Время самого экстремума. */
   time: number;
   index: number;
+  /** Бар, на закрытии которого swing подтверждён span последующими барами. */
+  confirmedIndex: number;
+  /** Время, начиная с которого swing-уровень доступен для ретестов. */
+  confirmedTime: number;
 }
 
 /**
@@ -37,8 +42,15 @@ export function findSwings(candles: Candle[], lookback: number = 50, span: numbe
       if (isHigh && !(c.high > recent[i - k].high && c.high > recent[i + k].high)) isHigh = false;
     }
 
-    if (isLow) swings.push({ level: c.low, type: 'low', time: c.time, index: offset + i });
-    if (isHigh) swings.push({ level: c.high, type: 'high', time: c.time, index: offset + i });
+    const index = offset + i;
+    const confirmedIndex = index + span;
+    const confirmedTime = candles[confirmedIndex]?.time ?? c.time;
+    if (isLow) swings.push({
+      level: c.low, type: 'low', time: c.time, index, confirmedIndex, confirmedTime,
+    });
+    if (isHigh) swings.push({
+      level: c.high, type: 'high', time: c.time, index, confirmedIndex, confirmedTime,
+    });
   }
 
   return swings;
@@ -46,7 +58,7 @@ export function findSwings(candles: Candle[], lookback: number = 50, span: numbe
 
 export type ZoneSource =
   | 'swing' | 'polarity' | 'ma' | 'volume' | 'long-body'
-  | 'round-number' | 'fibonacci' | 'window' | 'doji';
+  | 'round-number' | 'fibonacci' | 'window' | 'doji' | 'pattern';
 
 /** Роль книжной полосы (закрытая граница, за которой зона инвалидируется). */
 export type BookBandRole = 'support' | 'resistance';
@@ -97,8 +109,10 @@ export interface ZoneClusterData {
   sources?: ZoneSource[];
   /** Фактическая полуширина источника, например половина диапазона окна. */
   halfWidth?: number;
-  /** Время первоначального формирования, а не последнего касания. */
+  /** Время первоначального экстремума/источника, а не последнего касания. */
   formedAt?: number;
+  /** Время, с которого источник подтверждён и доступен для последующих ретестов. */
+  availableAt?: number;
   /** Индекс бара, СЛЕДУЮЩИЙ за сформировавшим зону (для проверки пробоя). */
   startCheckIndex?: number;
   /** Книжная геометрия полосы (long-body/window) + изначальная роль. */
@@ -130,6 +144,8 @@ export interface ZoneClusterOptions {
   source?: ZoneSource;
   halfWidth?: number;
   formedAt?: number;
+  /** Время подтверждения/доступности источника для последующих ретестов. */
+  availableAt?: number;
   /** Индекс бара начала проверки пробоя (для книжных зон, задачи 2/4). */
   startCheckIndex?: number;
   /** Явная книжная полоса [lo … hi] с ролью (long-body/window). */
@@ -153,9 +169,9 @@ export function addLevelToMap(
   reason: string,
   touchTime: number,
   tolerance: number,
-  // Число касаний, вносимое этим источником. Для свинг-зон передаётся реальное
-  // количество касаний всей зоны (иначе при слиянии источников в одну зону
-  // счётчик касаний терялся и становился равен «1 голос»).
+  // Число РЕАЛЬНЫХ последующих неуспешных попыток пробоя. Создание источника
+  // уровня касанием не является, поэтому по умолчанию добавляется 0. Свинги и
+  // подтверждённая полярность передают фактически наблюденные ретесты явно.
   touchesCount?: number,
   options: ZoneClusterOptions = {},
 ): boolean {
@@ -163,7 +179,7 @@ export function addLevelToMap(
   if (hit !== undefined) {
     const data = map.get(hit)!;
     data.reasons.push(reason);
-    data.touches += touchesCount ?? 1;
+    data.touches += touchesCount ?? 0;
     data.lastTouch = Math.max(data.lastTouch, touchTime);
     if (options.source && !data.sources?.includes(options.source)) {
       data.sources = [...(data.sources ?? []), options.source];
@@ -176,6 +192,9 @@ export function addLevelToMap(
     }
     if (options.formedAt !== undefined) {
       data.formedAt = Math.min(data.formedAt ?? options.formedAt, options.formedAt);
+    }
+    if (options.availableAt !== undefined) {
+      data.availableAt = Math.min(data.availableAt ?? options.availableAt, options.availableAt);
     }
     if (options.startCheckIndex !== undefined) {
       data.startCheckIndex = Math.min(data.startCheckIndex ?? options.startCheckIndex, options.startCheckIndex);
@@ -200,11 +219,12 @@ export function addLevelToMap(
   }
   map.set(level, {
     reasons: [reason],
-    touches: touchesCount ?? 1,
+    touches: touchesCount ?? 0,
     lastTouch: touchTime,
     sources: options.source ? [options.source] : [],
     halfWidth: options.halfWidth,
     formedAt: options.formedAt ?? touchTime,
+    availableAt: options.availableAt ?? options.formedAt ?? touchTime,
     startCheckIndex: options.startCheckIndex,
     bookBand: options.bookBand,
     bandBreakIndex: options.bandBreakIndex,
@@ -314,6 +334,9 @@ export function dedupeZones<T extends ZoneClusterData>(
       }
       if (data.formedAt !== undefined) {
         last!.data.formedAt = Math.min(last!.data.formedAt ?? data.formedAt, data.formedAt);
+      }
+      if (data.availableAt !== undefined) {
+        last!.data.availableAt = Math.min(last!.data.availableAt ?? data.availableAt, data.availableAt);
       }
       if (data.startCheckIndex !== undefined) {
         last!.data.startCheckIndex = Math.min(

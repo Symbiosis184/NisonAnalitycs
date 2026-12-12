@@ -2,6 +2,7 @@ import { fetchKlines, fetch24hTicker, fetchInstrumentInfo, fetchMarketOverviewBa
 import { Candle } from '../utils/candle';
 import { ema, rsi, macd } from '../utils/indicators';
 import { detectPatterns, patternStory } from '../utils/patterns';
+import { scanPatternCandidates } from '../utils/pattern_scanner';
 import { detectGaps, MAX_DISPLAY_GAPS } from '../utils/gaps';
 import { requiresPriceConfirmation } from '../utils/pattern_ids';
 import { signalGenerator, SignalGenerator } from '../utils/signal_generator';
@@ -64,7 +65,7 @@ interface BtEvent {
  *  • событие привязано к бару входа — close подтверждающего бара
  *    (patternEndIdx + 1), а не к бару первого появления формации;
  *  • границы несут управление живой стратегии: стоп = граница формации,
- *    цель = структурный уровень Нисона, порог adjustedRR >= 2;
+ *    цель = структурный уровень Нисона, gross RR >= 2, net RR >= 2, costR <= 0.15;
  *  • одна формация = одна сделка (дедуп по паттерн|направление|бар входа);
  *  • неподтверждённые («черновые») срабатывания в выборку НЕ попадают —
  *    раньше edge-когорты торговали их по bar первого появления с механикой
@@ -99,7 +100,7 @@ function collectBacktestEvents(
         bounds: {
           patternLow: s.meta.patternLow,
           patternHigh: s.meta.patternHigh,
-          target: { targetPrice: s.target, minRR: 2 },
+          target: { targetPrice: s.target, minRR: 2, minNetRR: 2, maxCostR: 0.15 },
         },
       });
     }
@@ -377,17 +378,24 @@ export class ApiClient {
     // <0.5 превращались в 0, а захардкоженный floor=1 маскировал реальные данные.
     const trendStrengthPct = Math.min(100, Math.max(0, rawStrength));
     
-    // Определение зон поддержки/сопротивления по методологии Нисона
+    // Детекция паттернов по Нисону — только по закрытым барам. Один канонический
+    // список используется и для формаций, и для уровней, заданных их диапазонами.
+    const patternCandidates = scanPatternCandidates(closedCandles, {
+      context: { timeframe, market: patternMarket },
+    });
+    const detectedPatterns = detectPatterns(
+      closedCandles, timeframe, { market: patternMarket }, patternCandidates,
+    );
+
+    // Определение зон поддержки/сопротивления по методологии Нисона.
     const zones = ZoneVoter.collect(
       currentPrice,
       closedCandles,
       timeframeKey(timeframe),
       parseMarket(symbol).market,
+      undefined,
+      patternCandidates,
     );
-    
-    // Детекция паттернов по Нисону — только по закрытым барам (подтверждение
-    // формации фактом закрытия; незакрытый бар порождает призрачные паттерны).
-    const detectedPatterns = detectPatterns(closedCandles, timeframe, { market: patternMarket });
     const apiPatterns: PatternDTO[] = detectedPatterns.map(p => ({
       name: p.name,
       type: toPatternDirection(p.type),
@@ -401,6 +409,7 @@ export class ApiClient {
       story: patternStory(p.name),
       // Дата/время подтверждения — закрытие подтверждающего бара (см. utils/patterns.ts)
       confirmedTime: p.confirmedTime ?? null,
+      confirmationIndex: p.confirmationIndex,
     }));
     
     // Многомерный объём + фазовый контекст (запрос пользователя): профиль объёма
@@ -488,6 +497,8 @@ export class ApiClient {
         target: s.target,
         risk: s.risk,
         rr: s.rr,
+        cost_r: s.costR,
+        net_rr: s.netRr,
         quality: s.quality,
         timestamp: s.timestamp,
         // У подтверждённого сигнала маркер стоит на фактическом баре входа;
