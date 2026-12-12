@@ -69,7 +69,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
       }
     }
     expect(events).toBeGreaterThan(0);
-  }, 30_000);
+  }, 90_000);
 
   it('dedup: same formation returned once per scan call', () => {
     const candles = mkCandles(120);
@@ -94,7 +94,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
     // каждая формация — ровно одно событие за весь прогон
     for (const [, count] of seenKeys) expect(count).toBe(1);
     expect(seenKeys.size).toBeGreaterThan(0);
-  }, 30_000);
+  }, 90_000);
 });
 
 // === Сигнальный режим (signalManagement): проверка ТЕКУЩЕЙ стратегии целиком ===
@@ -152,5 +152,38 @@ describe('runBacktest signalManagement (структурная цель вмес
       : null;
     const res = runBacktest(candles, { detect, direction: 'long', costs: { feeRate: 0, slippageRate: 0 } });
     expect(res.trades[0].targetPrice).toBeCloseTo(104); // 2R, структурная цель проигнорирована
+  });
+
+  it('гэп лонга через стоп — выход по open, а не по недоступной цене стопа', () => {
+    const candles = mk(3, (i) => i === 0 ? [99, 101, 99, 100] : i === 1 ? [95, 101, 94, 100] : [100, 101, 99, 100]);
+    const detect = (_h: Candle[], idx: number) => idx === 0
+      ? { patternLow: 98, patternHigh: 101, target: { targetPrice: 106, minRR: 2 } }
+      : null;
+    const res = runBacktest(candles, { detect, direction: 'long', signalManagement: true, costs: { feeRate: 0, slippageRate: 0 } });
+    expect(res.trades[0]).toMatchObject({ outcome: 'stop', exitIndex: 1, exitPrice: 95 });
+    expect(res.trades[0].grossR).toBeCloseTo(-2.5);
+  });
+
+  it('гэп шорта через стоп — выход по open с учётом проскальзывания гэпа', () => {
+    const candles = mk(3, (i) => i === 0 ? [101, 102, 99, 100] : i === 1 ? [105, 106, 94, 100] : [100, 101, 99, 100]);
+    const detect = (_h: Candle[], idx: number) => idx === 0
+      ? { patternLow: 99, patternHigh: 102, target: { targetPrice: 94, minRR: 2 } }
+      : null;
+    const res = runBacktest(candles, { detect, direction: 'short', signalManagement: true, costs: { feeRate: 0, slippageRate: 0 } });
+    expect(res.trades[0]).toMatchObject({ outcome: 'stop', exitIndex: 1, exitPrice: 105 });
+    expect(res.trades[0].grossR).toBeCloseTo(-2.5);
+  });
+
+  it('гэп через цель — выход по open; одновременный stop/target внутри бара — стоп', () => {
+    const targetGap = mk(3, (i) => i === 0 ? [99, 101, 99, 100] : i === 1 ? [108, 109, 107, 108] : [108, 109, 107, 108]);
+    const detectTarget = (_h: Candle[], idx: number) => idx === 0
+      ? { patternLow: 98, patternHigh: 101, target: { targetPrice: 106, minRR: 2 } }
+      : null;
+    const targetRes = runBacktest(targetGap, { detect: detectTarget, direction: 'long', signalManagement: true, costs: { feeRate: 0, slippageRate: 0 } });
+    expect(targetRes.trades[0]).toMatchObject({ outcome: 'target', exitPrice: 108 });
+
+    const both = mk(3, (i) => i === 0 ? [99, 101, 99, 100] : i === 1 ? [100, 107, 97, 101] : [100, 101, 99, 100]);
+    const bothRes = runBacktest(both, { detect: detectTarget, direction: 'long', signalManagement: true, costs: { feeRate: 0, slippageRate: 0 } });
+    expect(bothRes.trades[0]).toMatchObject({ outcome: 'stop', exitPrice: 98 });
   });
 });

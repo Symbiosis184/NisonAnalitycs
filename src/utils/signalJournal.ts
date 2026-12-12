@@ -383,6 +383,8 @@ export function getSignalStats(): SignalStats {
 
 export interface OutcomeCandle {
   openTime: number;
+  /** Нужен для реалистичного выхода при гэпе через стоп/цель. */
+  open?: number;
   high: number;
   low: number;
   close: number;
@@ -395,6 +397,14 @@ export function evaluateSignalOutcome(
   const isLong = signal.direction === 'long';
   for (const c of candlesAfterEntry) {
     if (!Number.isFinite(c.high) || !Number.isFinite(c.low)) continue;
+    // Если открытие уже перескочило уровень, реально доступна цена open.
+    // Для старых провайдеров без open сохраняется прежняя high/low-оценка.
+    if (c.open !== undefined && Number.isFinite(c.open)) {
+      const gappedThroughStop = isLong ? c.open <= signal.stopLoss : c.open >= signal.stopLoss;
+      if (gappedThroughStop) return { status: 'hit_stop', exitPrice: c.open };
+      const gappedThroughTarget = isLong ? c.open >= signal.target : c.open <= signal.target;
+      if (gappedThroughTarget) return { status: 'hit_target', exitPrice: c.open };
+    }
     const hitStop = isLong ? c.low <= signal.stopLoss : c.high >= signal.stopLoss;
     const hitTarget = isLong ? c.high >= signal.target : c.low <= signal.target;
     if (hitStop) return { status: 'hit_stop', exitPrice: signal.stopLoss };

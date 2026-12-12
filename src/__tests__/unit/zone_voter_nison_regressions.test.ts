@@ -106,6 +106,19 @@ describe('S/R: хронология полярности и независимы
     expect(zone?.bookBand).toMatchObject({ lo: 95, hi: 105, role: 'support', startCheckIndex: 6 });
     expect(zone?.availableAt).toBe(candles[5].time);
   });
+
+  it('не удаляет значимый старый свинг только по истечении 150 баров', () => {
+    const candles = Array.from({ length: 250 }, (_, i) => {
+      if (i < 20) return c(100, 101, i === 10 ? 95 : 99, 100);
+      if (i < 240) return c(120, 121, 119, 120);
+      const close = 120 - (i - 239) * 2.34;
+      return c(close + 0.2, close + 1, close - 1, close);
+    });
+    const zones = ZoneVoter.collect(candles[candles.length - 1].close, candles, 'swing');
+    expect(zones.support.some((z) =>
+      Math.abs(z.level - 95) < 0.01 && z.sources.includes('swing'),
+    )).toBe(true);
+  });
 });
 
 describe('S/R: окна Нисона как фактические зоны', () => {

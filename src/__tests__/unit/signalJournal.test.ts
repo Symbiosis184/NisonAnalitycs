@@ -200,6 +200,15 @@ describe('Журнал (localStorage)', () => {
       expect(evaluateSignalOutcome(sh, [{ openTime: 1, high: 51500, low: 47000, close: 50000 }]))
         .toEqual({ status: 'hit_stop', exitPrice: 51000 });
     });
+    it('гэп через стоп/цель исполняется по open', () => {
+      expect(evaluateSignalOutcome(sig, [{ openTime: 1, open: 48000, high: 52000, low: 47000, close: 51000 }]))
+        .toEqual({ status: 'hit_stop', exitPrice: 48000 });
+      expect(evaluateSignalOutcome(sig, [{ openTime: 1, open: 54000, high: 54500, low: 53500, close: 54000 }]))
+        .toEqual({ status: 'hit_target', exitPrice: 54000 });
+      const sh = { direction: 'short' as const, stopLoss: 51000, target: 46000 };
+      expect(evaluateSignalOutcome(sh, [{ openTime: 1, open: 52000, high: 52500, low: 50000, close: 51500 }]))
+        .toEqual({ status: 'hit_stop', exitPrice: 52000 });
+    });
     it('нет касаний → null; bars до входа игнорируются вызывающей стороной', () => {
       expect(evaluateSignalOutcome(sig, [{ openTime: 1, high: 52000, low: 49500, close: 51000 }])).toBeNull();
     });

@@ -152,9 +152,15 @@ export function runBacktest(candles: Candle[], config: BacktestConfig): Backtest
     for (let j = i + 1; j <= horizonEnd; j++) {
       const c = candles[j];
       if (direction === 'long') {
+        // Гэп через уровень исполняется по доступному open, а не по недоступной
+        // цене стопа/цели. Внутри бара при неизвестной последовательности — стоп.
+        if (c.open <= stop) { exitIndex = j; exitPrice = c.open; outcome = 'stop'; break; }
+        if (c.open >= target) { exitIndex = j; exitPrice = c.open; outcome = 'target'; break; }
         if (c.low <= stop) { exitIndex = j; exitPrice = stop; outcome = 'stop'; break; }
         if (c.high >= target) { exitIndex = j; exitPrice = target; outcome = 'target'; break; }
       } else {
+        if (c.open >= stop) { exitIndex = j; exitPrice = c.open; outcome = 'stop'; break; }
+        if (c.open <= target) { exitIndex = j; exitPrice = c.open; outcome = 'target'; break; }
         if (c.high >= stop) { exitIndex = j; exitPrice = stop; outcome = 'stop'; break; }
         if (c.low <= target) { exitIndex = j; exitPrice = target; outcome = 'target'; break; }
       }

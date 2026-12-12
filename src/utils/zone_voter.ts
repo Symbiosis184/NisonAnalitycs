@@ -212,11 +212,15 @@ interface ZoneParams {
   dojiZones?: boolean;
 }
 
+// Книжный уровень не истекает по числу баров. Используем всю переданную
+// закрытую историю; внешний лимит загрузки остаётся отдельным техническим ограничением.
+const FULL_AVAILABLE_HISTORY = Number.MAX_SAFE_INTEGER;
+
 const ZONE_PARAMS: Record<TimeframeKey, ZoneParams> = {
-  scalp:    { tolerance: 0.002, breakPct: 0.002, lookback: 200, swingSpan: 2, dojiZones: true },
-  intraday: { tolerance: 0.003, breakPct: 0.003, lookback: 180, swingSpan: 3, dojiZones: true },
-  swing:    { tolerance: 0.005, breakPct: 0.003, lookback: 150, swingSpan: 3, dojiZones: true },
-  position: { tolerance: 0.008, breakPct: 0.004, lookback: 150, swingSpan: 4, dojiZones: true },
+  scalp:    { tolerance: 0.002, breakPct: 0.002, lookback: FULL_AVAILABLE_HISTORY, swingSpan: 2, dojiZones: true },
+  intraday: { tolerance: 0.003, breakPct: 0.003, lookback: FULL_AVAILABLE_HISTORY, swingSpan: 3, dojiZones: true },
+  swing:    { tolerance: 0.005, breakPct: 0.003, lookback: FULL_AVAILABLE_HISTORY, swingSpan: 3, dojiZones: true },
+  position: { tolerance: 0.008, breakPct: 0.004, lookback: FULL_AVAILABLE_HISTORY, swingSpan: 4, dojiZones: true },
 };
 
 export class ZoneVoter {

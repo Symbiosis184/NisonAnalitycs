@@ -97,52 +97,61 @@ export class PatternDetector {
     };
   }
 
-  private static atLocalLow(candle: Candle, prevCandles: Candle[]): boolean {
-    if (prevCandles.length < 5) return true;
-    const segNoSelf = prevCandles.slice(-8);
-    const lo2 = Math.min(...segNoSelf.map(c => c.low));
-    const hi2 = Math.max(...segNoSelf.map(c => c.high));
-    if (hi2 <= lo2) return true;
-    const priorBand = lo2 + (hi2 - lo2) * 0.35;
-    const bodyAtPriorBottom = Math.min(candle.open, candle.close) <= priorBand ||
-      (candle.lowerWick >= candle.body * 2 && candle.low <= hi2);
-    const bodyInUpperHalf = candle.close >= (candle.high + candle.low) / 2;
-    return bodyAtPriorBottom && bodyInUpperHalf;
-  }
-
-  private static atLocalHigh(candle: Candle, prevCandles: Candle[]): boolean {
-    if (prevCandles.length < 5) return true;
-    const segNoSelf = prevCandles.slice(-8);
-    const lo2 = Math.min(...segNoSelf.map(c => c.low));
-    const hi2 = Math.max(...segNoSelf.map(c => c.high));
-    if (hi2 <= lo2) return true;
-    const priorBand = hi2 - (hi2 - lo2) * 0.35;
-    const bodyAtPriorTop = Math.max(candle.open, candle.close) >= priorBand ||
-      (candle.upperWick >= candle.body * 2 && candle.high >= lo2);
-    const bodyInLowerHalf = candle.close <= (candle.high + candle.low) / 2;
-    return bodyAtPriorTop && bodyInLowerHalf;
+  /**
+   * Текущий ценовой участок начинается у ближайшего разворота close. Если
+   * разворота нет, используется всё доступное монотонное движение. Поэтому
+   * книжный контекст не обрывается на произвольном числе баров: короткий отскок
+   * и длительное снижение получают разные по длине окна без lookahead.
+   */
+  private static currentPriceLeg(prevCandles: Candle[]): Candle[] {
+    if (prevCandles.length < 3) return prevCandles;
+    const closes = prevCandles.map(c => c.close);
+    for (let i = closes.length - 2; i >= 1; i--) {
+      const before = closes[i - 1];
+      const pivot = closes[i];
+      const after = closes[i + 1];
+      const localHigh = pivot > before && pivot >= after || pivot >= before && pivot > after;
+      const localLow = pivot < before && pivot <= after || pivot <= before && pivot < after;
+      if (localHigh || localLow) return prevCandles.slice(i);
+    }
+    return prevCandles;
   }
 
   /**
-   * ИСПРАВЛЕНО P0-1 (гл. 4 ЯС, «Молот и повешенный»): повешенный имеет ту же
-   * форму, что молот — малое тело в ВЕРХНЕЙ части диапазона и длинная нижняя
-   * тень; отличается только контекстом (формируется после роста). Общий хелпер
-   * atLocalHigh написан для падающей звезды (тело внизу) и с условием
-   * `close >= (high+low)/2` детектора повешенного взаимно исключался — модель
-   * не срабатывала никогда при prevCandles.length >= 5. Здесь та же привязка
-   * к локальному максимуму, но тело проверяется в верхней половине диапазона.
+   * Модель должна фактически достичь района экстремума текущего участка.
+   * Допуск масштабируется волатильностью участка и диапазоном самой свечи,
+   * а не фиксированными восемью барами или универсальным процентом цены.
    */
-  private static atLocalHighBodyUp(candle: Candle, prevCandles: Candle[]): boolean {
-    if (prevCandles.length < 5) return true;
-    const segNoSelf = prevCandles.slice(-8);
-    const lo2 = Math.min(...segNoSelf.map(c => c.low));
-    const hi2 = Math.max(...segNoSelf.map(c => c.high));
-    if (hi2 <= lo2) return true;
-    const priorBand = hi2 - (hi2 - lo2) * 0.35;
-    const bodyAtPriorTop = Math.max(candle.open, candle.close) >= priorBand ||
-      (candle.lowerWick >= candle.body * 2 && candle.high >= lo2);
+  private static reachesPriceLegExtreme(candle: Candle, prevCandles: Candle[], isLow: boolean): boolean {
+    const leg = this.currentPriceLeg(prevCandles);
+    if (leg.length === 0) return false;
+    const reference = isLow
+      ? Math.min(...leg.map(c => c.low))
+      : Math.max(...leg.map(c => c.high));
+    const avgRange = leg.reduce((sum, c) => sum + c.totalRange, 0) / leg.length;
+    const tolerance = Math.max(reference * 0.001, avgRange, candle.totalRange * 0.5);
+    return isLow
+      ? candle.low <= reference + tolerance
+      : candle.high >= reference - tolerance;
+  }
+
+  private static atLocalLow(candle: Candle, prevCandles: Candle[]): boolean {
+    if (prevCandles.length < 2) return true;
     const bodyInUpperHalf = candle.close >= (candle.high + candle.low) / 2;
-    return bodyAtPriorTop && bodyInUpperHalf;
+    return this.reachesPriceLegExtreme(candle, prevCandles, true) && bodyInUpperHalf;
+  }
+
+  private static atLocalHigh(candle: Candle, prevCandles: Candle[]): boolean {
+    if (prevCandles.length < 2) return true;
+    const bodyInLowerHalf = candle.close <= (candle.high + candle.low) / 2;
+    return this.reachesPriceLegExtreme(candle, prevCandles, false) && bodyInLowerHalf;
+  }
+
+  /** Повешенный: экстремум как у падающей звезды, но тело в верхней половине. */
+  private static atLocalHighBodyUp(candle: Candle, prevCandles: Candle[]): boolean {
+    if (prevCandles.length < 2) return true;
+    const bodyInUpperHalf = candle.close >= (candle.high + candle.low) / 2;
+    return this.reachesPriceLegExtreme(candle, prevCandles, false) && bodyInUpperHalf;
   }
 
   /**
