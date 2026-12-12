@@ -104,10 +104,12 @@ export class PatternDetector {
     const hi2 = Math.max(...segNoSelf.map(c => c.high));
     if (hi2 <= lo2) return true;
     const priorBand = lo2 + (hi2 - lo2) * 0.35;
-    const bodyAtPriorBottom = Math.min(candle.open, candle.close) <= priorBand ||
-      (candle.lowerWick >= candle.body * 2 && candle.low <= hi2);
+    // Длинная тень должна действительно достичь нижней зоны предыстории.
+    // Сравнение low <= hi2 пропускало молот почти из любой части диапазона.
+    const atPriorBottom = Math.min(candle.open, candle.close) <= priorBand ||
+      (candle.lowerWick >= candle.body * 2 && candle.low <= priorBand);
     const bodyInUpperHalf = candle.close >= (candle.high + candle.low) / 2;
-    return bodyAtPriorBottom && bodyInUpperHalf;
+    return atPriorBottom && bodyInUpperHalf;
   }
 
   private static atLocalHigh(candle: Candle, prevCandles: Candle[]): boolean {
@@ -117,10 +119,12 @@ export class PatternDetector {
     const hi2 = Math.max(...segNoSelf.map(c => c.high));
     if (hi2 <= lo2) return true;
     const priorBand = hi2 - (hi2 - lo2) * 0.35;
-    const bodyAtPriorTop = Math.max(candle.open, candle.close) >= priorBand ||
-      (candle.upperWick >= candle.body * 2 && candle.high >= lo2);
+    // Зеркально молоту: верхняя тень обязана дойти до верхней зоны,
+    // а не просто оказаться выше минимума предыдущего диапазона.
+    const atPriorTop = Math.max(candle.open, candle.close) >= priorBand ||
+      (candle.upperWick >= candle.body * 2 && candle.high >= priorBand);
     const bodyInLowerHalf = candle.close <= (candle.high + candle.low) / 2;
-    return bodyAtPriorTop && bodyInLowerHalf;
+    return atPriorTop && bodyInLowerHalf;
   }
 
   /**
@@ -139,10 +143,14 @@ export class PatternDetector {
     const hi2 = Math.max(...segNoSelf.map(c => c.high));
     if (hi2 <= lo2) return true;
     const priorBand = hi2 - (hi2 - lo2) * 0.35;
-    const bodyAtPriorTop = Math.max(candle.open, candle.close) >= priorBand ||
-      (candle.lowerWick >= candle.body * 2 && candle.high >= lo2);
+    const previousClose = segNoSelf[segNoSelf.length - 1].close;
+    // После краткого восходящего участка предыдущий close может быть ниже
+    // верхней зоны всего окна. Рост над ним сохраняет локальный контекст,
+    // а сравнение high >= lo2 по-прежнему остаётся недопустимо широким.
+    const atPriorTop = Math.max(candle.open, candle.close) >= priorBand ||
+      (candle.lowerWick >= candle.body * 2 && (candle.high >= priorBand || candle.high >= previousClose));
     const bodyInUpperHalf = candle.close >= (candle.high + candle.low) / 2;
-    return bodyAtPriorTop && bodyInUpperHalf;
+    return atPriorTop && bodyInUpperHalf;
   }
 
   /**

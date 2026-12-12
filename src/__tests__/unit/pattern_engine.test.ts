@@ -58,6 +58,52 @@ describe('PatternDetector.isHammer', () => {
   });
 });
 
+describe('Локальный экстремум молота и зеркальных моделей', () => {
+  const declining = Array.from({ length: 25 }, (_, i) => {
+    const close = 130 - i * 1.2;
+    return c(close + 0.2, close + 0.5, close - 0.5, close);
+  });
+  const rising = Array.from({ length: 25 }, (_, i) => {
+    const close = 70 + i * 1.2;
+    return c(close - 0.2, close + 0.5, close - 0.5, close);
+  });
+
+  it('отклоняет молот с телом и минимумом в середине предыдущего диапазона', () => {
+    // Геометрия молота соблюдена, но low=104 не достигает нижней зоны предыстории.
+    const middle = c(108, 108.6, 104, 108.5);
+    const imperfectMiddle = c(107, 108.6, 105, 108.5);
+    expect(PatternDetector.isHammer(middle, declining).found).toBe(false);
+    expect(PatternDetector.isImperfectHammer(imperfectMiddle, declining).found).toBe(false);
+  });
+
+  it('допускает молот, чья длинная нижняя тень действительно достигает нижней зоны', () => {
+    const wickToBottom = c(108, 108.6, 102.5, 108.5);
+    expect(PatternDetector.isHammer(wickToBottom, declining).found).toBe(true);
+  });
+
+  it('отклоняет повешенного в середине предыдущего диапазона', () => {
+    const middle = c(94, 94.1, 90, 93.5);
+    expect(PatternDetector.isHangingMan(middle, rising).found).toBe(false);
+  });
+
+  it('допускает повешенного, если диапазон достигает верхней зоны предыстории', () => {
+    // Последние восемь баров задают верхнюю зону около 93.25; high=93.5 её достигает.
+    const localRising = rising.map((bar, i) => i < 17 ? bar : c(91, 95, 90, 94));
+    const wickToTop = c(92.8, 93.5, 88, 92.6);
+    expect(PatternDetector.isHangingMan(wickToTop, localRising).found).toBe(true);
+  });
+
+  it('отклоняет падающую звезду в середине предыдущего диапазона', () => {
+    const middle = c(94, 96, 93.8, 93.9);
+    expect(PatternDetector.isShootingStar(middle, rising).found).toBe(false);
+  });
+
+  it('допускает падающую звезду, чья верхняя тень достигает верхней зоны', () => {
+    const wickToTop = c(93, 98, 92.8, 92.9);
+    expect(PatternDetector.isShootingStar(wickToTop, rising).found).toBe(true);
+  });
+});
+
 describe('PatternDetector.isBullishEngulfing / isBearishEngulfing', () => {
   const bullishPrev = Array.from({ length: 25 }, (_, i) => {
     const close = 112 - i * 0.5;
@@ -198,6 +244,19 @@ describe('PatternDetector.getFormationBounds', () => {
     expect(b.patternStartIdx).toBe(0);
     expect(b.patternLow).toBe(97);
     expect(b.patternHigh).toBe(105);
+  });
+
+  it('разнесённая формация — стоповые границы включают промежуточные свечи', () => {
+    const separated = [
+      c(102, 104, 95, 103),
+      c(103, 106, 96, 105),
+      c(105, 105.5, 97, 98),
+      c(98, 103, 95.1, 102),
+    ];
+    const b = PatternDetector.getFormationBounds('ОСНОВАНИЕ «ПИНЦЕТ»', separated, 3, 4);
+    expect(b.patternStartIdx).toBe(0);
+    expect(b.patternLow).toBe(95);
+    expect(b.patternHigh).toBe(106);
   });
 
   it('неизвестный паттерн — фолбэк на последнюю свечу', () => {
