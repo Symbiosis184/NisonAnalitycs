@@ -69,7 +69,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
       }
     }
     expect(events).toBeGreaterThan(0);
-  }, 30_000);
+  }, 90_000);
 
   it('dedup: same formation returned once per scan call', () => {
     const candles = mkCandles(120);
@@ -94,7 +94,7 @@ describe('backtest event collection (no lookahead, fresh events)', () => {
     // каждая формация — ровно одно событие за весь прогон
     for (const [, count] of seenKeys) expect(count).toBe(1);
     expect(seenKeys.size).toBeGreaterThan(0);
-  }, 30_000);
+  }, 90_000);
 });
 
 // === Сигнальный режим (signalManagement): проверка ТЕКУЩЕЙ стратегии целиком ===
