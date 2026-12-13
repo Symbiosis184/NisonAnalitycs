@@ -13,6 +13,8 @@ import { ConfirmedPatternsList } from '../components/analysis/PatternsAndIndicat
 import { ZonesGrid } from '../components/analysis/ZonesSection';
 import { MultiTFZonesPanel } from '../components/analysis/MultiTFZonesPanel';
 import { BeyondCandlesticksPanel } from '../components/analysis/BeyondCandlesticksPanel';
+import { TradingDecisionPanel } from '../components/analysis/TradingDecisionPanel';
+import { buildBookWarningMarkers } from '../utils/chart_markers';
 import { tfCanonical } from '../api/client';
 import { useAnalysisData } from '../hooks/useAnalysisData';
 
@@ -26,9 +28,22 @@ export function Analysis() {
   const isMetal = currentSymbol === 'XAUUSD';
   const showStockFeatures = isStock;
   const [timeframe, setTimeframe] = useState('D');
+  const [showAllWarnings, setShowAllWarnings] = useState(false);
   const { report, loading, error, multiZones, loadAnalysis } = useAnalysisData(currentSymbol, timeframe);
 
   const timeframes = ['15', '30', '1H', '2H', '4H', 'D', 'W'];
+  const layerA = report ? report.layers?.A ?? {
+    layer: 'A' as const,
+    patterns: report.patterns,
+    support: report.support,
+    resistance: report.resistance,
+    gaps: report.gaps,
+  } : null;
+  const recentMarkerFromIndex = Math.max(0, (report?.candles.length ?? 1) - 1 - 40);
+  const allWarningMarkers = report && layerA ? buildBookWarningMarkers(layerA.patterns, report.candles) : [];
+  const recentWarningMarkers = report && layerA
+    ? buildBookWarningMarkers(layerA.patterns, report.candles, recentMarkerFromIndex)
+    : [];
 
   if (loading) {
     return (
@@ -102,7 +117,7 @@ export function Analysis() {
             </div>
             <div>
               <div className="text-xs text-gray-400 mb-1">{t('Свечных формаций')}</div>
-              <div className="text-lg font-semibold text-white">{report.patterns.length}</div>
+              <div className="text-lg font-semibold text-white">{layerA?.patterns.length ?? 0}</div>
             </div>
             <div>
               <div className="text-xs text-gray-400 mb-1">{t('Закрытых свечей')}</div>
@@ -114,12 +129,40 @@ export function Analysis() {
           </div>
 
           <div className="mb-4">
+            <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <span className="text-xs font-semibold tracking-wide text-sky-300">A · NISON CORE</span>
+                <p className="mt-1 text-xs text-gray-500">{t('Геометрия, контекст, подтверждения, уровни и окна. Не торговые команды.')}</p>
+              </div>
+              <div className="flex flex-wrap gap-2" role="group" aria-label={t('Область отображения книжных предупреждений')}>
+                <button
+                  type="button"
+                  aria-pressed={!showAllWarnings}
+                  onClick={() => setShowAllWarnings(false)}
+                  className={`min-h-11 rounded-md border px-3 text-xs ${!showAllWarnings ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
+                >
+                  {t('Последние 40 баров')} ({recentWarningMarkers.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={showAllWarnings}
+                  onClick={() => setShowAllWarnings(true)}
+                  className={`min-h-11 rounded-md border px-3 text-xs ${showAllWarnings ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
+                >
+                  {t('Вся история')} ({allWarningMarkers.length})
+                </button>
+              </div>
+            </div>
             <CandlestickChart
               candles={report.candles}
-              patterns={report.patterns}
-              gaps={report.gaps}
+              patterns={layerA?.patterns ?? []}
+              gaps={layerA?.gaps ?? []}
+              markerFromIndex={showAllWarnings ? 0 : recentMarkerFromIndex}
             />
-            {!showStockFeatures && (report.gaps?.length ?? 0) > 0 && (
+            <p className="mt-2 text-xs text-gray-500">
+              {t('На графике')}: {showAllWarnings ? allWarningMarkers.length : recentWarningMarkers.length} {t('групп предупреждений')}; {t('в журнале сохранены все')} {layerA?.patterns.length ?? 0} {t('формирований')}.
+            </p>
+            {!showStockFeatures && (layerA?.gaps.length ?? 0) > 0 && (
               <p className="mt-2 text-[11px] text-amber-400/80">
                 {t('На непрерывном крипторынке фактических биржевых окон нет. Показанные формации с окном используют явно обозначенную адаптацию без гэпа.')}
               </p>
@@ -130,37 +173,43 @@ export function Analysis() {
             <div className="mb-1 flex items-center gap-2 font-medium text-gray-300">
               <Shield className="h-4 w-4 text-amber-400" /> {t('Как читать график')}
             </div>
-            <p>{t('Стрелка — направленное книжное предупреждение после ценового подтверждения, а не вход в сделку. Нейтральная дожи сохраняет свой книжный тип; дожи после роста может отдельно получить медвежье предупреждение. Несколько моделей на одном баре объединяются в одну стрелку.')}</p>
+            <p>{t('Стрелка с буквой A — направленное книжное предупреждение после завершения или специфического подтверждения модели, а не вход в сделку. Cyan — бычий контекст, amber — медвежий. Однонаправленные модели одного бара объединяются; противоположные предупреждения не смешиваются. Торговые сценарии находятся только в отдельной панели слоя C.')}</p>
           </div>
 
           <div className="mb-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="md:col-span-3">
+              <span className="text-xs font-semibold tracking-wide text-sky-300">B · MARKET ANALYSIS</span>
+              <p className="mt-1 text-xs text-gray-500">{t('SMA и объём — контекстные наблюдения. Они не меняют направление, статус или историю книжной модели.')}</p>
+            </div>
             <div className="panel p-4">
               <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-400"><Activity className="h-4 w-4" /> SMA 10</h3>
-              <div className="font-mono text-2xl text-white">{report.sma10 === null ? '—' : formatPrice(report.sma10)}</div>
+              <div className="font-mono text-2xl text-white">{report.layers?.B.sma10 === null ? '—' : formatPrice(report.layers?.B.sma10 ?? report.sma10 ?? 0)}</div>
               <p className="mt-1 text-xs text-gray-500">{t('Краткосрочная средняя из главы о свечах и техническом анализе.')}</p>
             </div>
             <div className="panel p-4">
               <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-400"><Activity className="h-4 w-4" /> SMA 65</h3>
-              <div className="font-mono text-2xl text-white">{report.sma65 === null ? '—' : formatPrice(report.sma65)}</div>
+              <div className="font-mono text-2xl text-white">{report.layers?.B.sma65 === null ? '—' : formatPrice(report.layers?.B.sma65 ?? report.sma65 ?? 0)}</div>
               <p className="mt-1 text-xs text-gray-500">{t('Долгосрочный книжный ориентир; пересечение само по себе не является входом.')}</p>
             </div>
             <div className="panel p-4">
               <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-gray-400"><BarChart2 className="h-4 w-4" /> {t('Объём последней закрытой свечи')}</h3>
-              <div className="font-mono text-2xl text-white">{formatVolume(report.candles[report.candles.length - 2]?.volume ?? 0)}</div>
+              <div className="font-mono text-2xl text-white">{formatVolume(report.layers?.B.lastClosedVolume ?? report.candles[report.candles.length - 2]?.volume ?? 0)}</div>
               <p className="mt-1 text-xs text-gray-500">{t('Фактический контекст без проектного балла или универсального фильтра.')}</p>
             </div>
           </div>
 
+          {report.layers?.C && <div className="mb-4"><TradingDecisionPanel decision={report.layers.C} /></div>}
+
           <div className="mb-4">
             <Collapsible
-              storageKey={`patterns-${tfCanonical(timeframe)}-${currentSymbol}`}
-              defaultOpen={report.patterns.length > 0}
+              storageKey={`patterns-layers-v2-${tfCanonical(timeframe)}-${currentSymbol}`}
+              defaultOpen={false}
               icon={<BarChart2 className="w-5 h-5 text-amber-400" />}
               title={t('Свечные модели и подтверждения')}
-              badge={<span className="text-xs text-gray-400">{report.patterns.length} · {t('вся доступная история')}</span>}
+              badge={<span className="text-xs text-gray-400">{layerA?.patterns.length ?? 0} · {t('вся доступная история')}</span>}
             >
-              {report.patterns.length > 0
-                ? <ConfirmedPatternsList patterns={report.patterns} total={report.patterns.length} timeframe={timeframe} />
+              {(layerA?.patterns.length ?? 0) > 0
+                ? <ConfirmedPatternsList patterns={layerA?.patterns ?? []} total={layerA?.patterns.length ?? 0} timeframe={timeframe} />
                 : <p className="text-sm text-gray-500">{t('На доступной закрытой истории книжные модели не обнаружены.')}</p>}
             </Collapsible>
           </div>
@@ -168,10 +217,10 @@ export function Analysis() {
           <div className="mb-4">
             <Collapsible
               storageKey={`zones-${tfCanonical(timeframe)}-${currentSymbol}`}
-              defaultOpen={report.support.length + report.resistance.length > 0}
+              defaultOpen={(layerA?.support.length ?? 0) + (layerA?.resistance.length ?? 0) > 0}
               icon={<Shield className="w-5 h-5 text-purple-400" />}
               title={t('Зоны поддержки и сопротивления')}
-              badge={<span className="text-xs text-gray-400">{report.support.length + report.resistance.length}</span>}
+              badge={<span className="text-xs text-gray-400">{(layerA?.support.length ?? 0) + (layerA?.resistance.length ?? 0)}</span>}
             >
               <ZonesGrid report={report} />
             </Collapsible>

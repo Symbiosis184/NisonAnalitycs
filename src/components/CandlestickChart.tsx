@@ -1,30 +1,16 @@
 import { useEffect, useRef } from 'react';
 import { createChart, ColorType, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers } from 'lightweight-charts';
-import type { CandleDTO, PatternDTO, GapDTO } from '../api/types';
+import type { CandleDTO, GapDTO } from '../api/types';
 import { useI18n } from '../i18n';
+import {
+  buildBookWarningMarkers,
+  type BookWarningPattern,
+} from '../utils/chart_markers';
 
 // Единые типы данных графика — из общего контракта src/api/types.ts
 type Candle = CandleDTO;
 
-interface Pattern {
-  name: string;
-  type: PatternDTO['type'];
-  candleIndex: number;
-  confirmationIndex?: number | null;
-  confirmed: boolean;
-  priceConfirmed?: boolean;
-  priceDirection?: 'bullish' | 'bearish';
-}
-
-function getPriceDirection(pattern: Pattern): 'bullish' | 'bearish' | null {
-  if (pattern.priceDirection) return pattern.priceDirection;
-  return pattern.type === 'bullish' || pattern.type === 'bearish' ? pattern.type : null;
-}
-
-/** Стрелка принадлежит фактическому бару подтверждения, а не задним числом формации. */
-function getMarkerCandleIndex(pattern: Pattern): number {
-  return pattern.confirmationIndex ?? pattern.candleIndex;
-}
+type Pattern = BookWarningPattern;
 
 /** Живая (незакрытая) свеча из WebSocket-потока Bybit */
 export interface LiveCandleProp {
@@ -43,6 +29,8 @@ interface Props {
   gaps?: GapDTO[];
   height?: number;
   live?: LiveCandleProp | null;
+  /** Только видимая область предупреждений; полный журнал не изменяется. */
+  markerFromIndex?: number;
 }
 
 export default function CandlestickChart({ 
@@ -51,6 +39,7 @@ export default function CandlestickChart({
   gaps = [],
   height = 500,
   live = null,
+  markerFromIndex = 0,
 }: Props) {
   const { t } = useI18n();
   const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -252,113 +241,69 @@ export default function CandlestickChart({
     // всплывает тёмная плашка только с книжными названиями моделей.
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
-    if (patterns.length > 0) {
-      // Стрелки обозначают только направленные модели после их книжного
-      // завершения/подтверждения. Нейтральные дожи самостоятельной стрелки не
-      // получают, если у них нет отдельного направленного предупреждения.
-      const confirmedPatterns = patterns
-        .filter(p => {
-          const markerIndex = getMarkerCandleIndex(p);
-          return p.confirmed && p.priceConfirmed === true && getPriceDirection(p) !== null
-            && markerIndex >= 0 && markerIndex < candles.length;
-        })
-        .sort((a, b) => a.candleIndex - b.candleIndex || a.name.localeCompare(b.name));
+    const warningMarkers = buildBookWarningMarkers(patterns, candles, markerFromIndex);
+    if (warningMarkers.length > 0) {
+      const container = chartContainerRef.current!;
+      const tipEl = document.createElement('div');
+      Object.assign(tipEl.style, {
+        position: 'absolute', display: 'none', zIndex: '30', pointerEvents: 'none',
+        padding: '4px 8px', borderRadius: '6px', fontSize: '11px', lineHeight: '1.3',
+        background: 'rgba(15,23,42,0.95)', border: '1px solid rgba(148,163,184,0.35)',
+        color: '#e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.5)', whiteSpace: 'nowrap',
+        transform: 'translate(-50%, -100%)', transition: 'opacity .1s',
+      } as Partial<CSSStyleDeclaration>);
+      container.style.position = 'relative';
+      container.appendChild(tipEl);
 
-      if (confirmedPatterns.length > 0) {
-        const container = chartContainerRef.current!;
-        const tipEl = document.createElement('div');
-        Object.assign(tipEl.style, {
-          position: 'absolute', display: 'none', zIndex: '30', pointerEvents: 'none',
-          padding: '4px 8px', borderRadius: '6px', fontSize: '11px', lineHeight: '1.3',
-          background: 'rgba(15,23,42,0.95)', border: '1px solid rgba(148,163,184,0.35)',
-          color: '#e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.5)', whiteSpace: 'nowrap',
-          transform: 'translate(-50%, -100%)', transition: 'opacity .1s',
-        } as Partial<CSSStyleDeclaration>);
-        container.style.position = 'relative';
-        container.appendChild(tipEl);
+      const scheduleHide = () => {
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => { tipEl.style.display = 'none'; }, 120);
+      };
 
-        const scheduleHide = () => {
-          if (hideTimer) clearTimeout(hideTimer);
-          hideTimer = setTimeout(() => { tipEl.style.display = 'none'; }, 120);
-        };
+      // Цвета слоя A отличаются от торговых команд: cyan/amber, буква A и явный
+      // tooltip. Входы, стопы и цели слоя C на график не добавляются.
+      const markers = warningMarkers.map(marker => ({
+        ...marker,
+        time: marker.time as any,
+        position: marker.direction === 'bullish' ? 'belowBar' as const : 'aboveBar' as const,
+        color: marker.direction === 'bullish' ? '#22d3ee' : '#fbbf24',
+        shape: marker.direction === 'bearish' ? 'arrowDown' as const : 'arrowUp' as const,
+        text: 'A',
+        size: 0.75,
+      }));
+      chartMarkers.push(...markers);
 
-        // Маркер ставится на фактической свече подтверждения. Для моделей без
-        // отдельного подтверждения это последняя свеча формации; для остальных —
-        // более поздний confirmationIndex. Несколько моделей, подтверждённых на
-        // одном баре, объединяются в одну стрелку с общим tooltip.
-        const byTime = new Map<string, { pattern: Pattern; count: number }>();
-        for (const p of confirmedPatterns) {
-          // Ключ — время бара в СЕКУНДАХ (как у маркеров ниже), чтобы
-          // lookup из tooltip (byTime.get(barTime)) совпадал корректно.
-          const t = String(Math.floor(candles[getMarkerCandleIndex(p)].time / 1000));
-          const prev = byTime.get(t);
-          if (prev) prev.count += 1;
-          else byTime.set(t, { pattern: p, count: 1 });
+      const onMove = (ev: MouseEvent) => {
+        const rect = container.getBoundingClientRect();
+        const x = ev.clientX - rect.left;
+        const y = ev.clientY - rect.top;
+        let bestIdx = -1;
+        let bestDist = 14;
+        for (let i = 0; i < markers.length; i++) {
+          const px = chart.timeScale().timeToCoordinate(markers[i].time as any);
+          if (px === null) continue;
+          const dist = Math.abs(px - x);
+          if (dist < bestDist) { bestDist = dist; bestIdx = i; }
         }
-
-        const markers = [...byTime.values()].map(({ pattern, count }) => {
-          const candle = candles[getMarkerCandleIndex(pattern)];
-          const direction = getPriceDirection(pattern)!;
-          return {
-            time: Math.floor(candle.time / 1000) as any,
-            position: direction === 'bullish' ? 'belowBar' as const : 'aboveBar' as const,
-            color: direction === 'bullish' ? '#34d399' : '#fb7185',
-            shape: direction === 'bearish' ? 'arrowDown' as const : 'arrowUp' as const,
-            text: '', // название только в tooltip — чистый график без наложений
-            size: 0.75,
-            __count: count,
-          };
-        });
-
-        chartMarkers.push(...markers);
-
-        // lightweight-charts рисует маркеры на canvas — ловим mousemove по
-        // контейнеру и находим ближайший маркер по X-координате.
-        const onMove = (ev: MouseEvent) => {
-          const rect = container.getBoundingClientRect();
-          const x = ev.clientX - rect.left;
-          const y = ev.clientY - rect.top;
-          let bestIdx = -1;
-          let bestDist = 14; // px радиус «попадания» по маркеру
-          for (let i = 0; i < markers.length; i++) {
-            const px = chart.timeScale().timeToCoordinate(markers[i].time as any);
-            if (px === null) continue;
-            const dist = Math.abs(px - x);
-            if (dist < bestDist) { bestDist = dist; bestIdx = i; }
-          }
-          if (bestIdx >= 0) {
-            const m = markers[bestIdx];
-            // Название(я) паттерна(ов), подтверждённых на этом баре. Если формаций
-            // несколько — перечисляем все, чтобы «одна стрелка» не выглядела загадкой.
-            // Ключ маркера — время в СЕКУНДАХ (timeToCoordinate/сравнение),
-            // а time свечей — в миллисекундах. Конвертируем обе стороны,
-            // иначе совпадений нет и tooltip остаётся пустым.
-            const barTime = String(m.time);
-            const names = confirmedPatterns
-              .filter(p => String(Math.floor(candles[getMarkerCandleIndex(p)].time / 1000)) === barTime)
-              .map(p => p.name);
-            const label = names.length > 1 ? t(`Паттерны Нисона: ${names.join(' | ')}`) : (names[0] ? t(names[0]) : '');
-            const cx = chart.timeScale().timeToCoordinate(m.time as any) ?? x;
-            const anchorPattern = byTime.get(barTime)?.pattern ?? confirmedPatterns[0];
-            const cy = candlestickSeries.priceToCoordinate(
-              getPriceDirection(anchorPattern) === 'bullish'
-                ? candles[getMarkerCandleIndex(anchorPattern)].low
-                : candles[getMarkerCandleIndex(anchorPattern)].high,
-            ) ?? y;
-            tipEl.textContent = label;
-            tipEl.style.left = `${cx}px`;
-            tipEl.style.top = getPriceDirection(anchorPattern) === 'bullish'
-              ? `${cy + 36}px`
-              : `${Math.max(4, cy - 10)}px`;
-            if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
-            tipEl.style.display = 'block';
-          } else {
-            scheduleHide();
-          }
-        };
-        container.addEventListener('mousemove', onMove);
-        (chartRef.current as any).__cleanupMarkerHover = () => container.removeEventListener('mousemove', onMove);
-      }
+        if (bestIdx >= 0) {
+          const marker = markers[bestIdx];
+          const names = marker.names.map(name => t(name)).join(' | ');
+          const label = `${t('Слой A · книжное предупреждение, не вход')}: ${names}`;
+          const cx = chart.timeScale().timeToCoordinate(marker.time as any) ?? x;
+          const cy = candlestickSeries.priceToCoordinate(
+            marker.direction === 'bullish' ? candles[marker.candleIndex].low : candles[marker.candleIndex].high,
+          ) ?? y;
+          tipEl.textContent = label;
+          tipEl.style.left = `${cx}px`;
+          tipEl.style.top = marker.direction === 'bullish' ? `${cy + 36}px` : `${Math.max(4, cy - 10)}px`;
+          if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+          tipEl.style.display = 'block';
+        } else {
+          scheduleHide();
+        }
+      };
+      container.addEventListener('mousemove', onMove);
+      (chartRef.current as any).__cleanupMarkerHover = () => container.removeEventListener('mousemove', onMove);
     }
 
     if (chartMarkers.length > 0) {
@@ -389,7 +334,7 @@ export default function CandlestickChart({
         chartRef.current = null;
       }
     };
-  }, [candles, patterns, gaps, height, t]);
+  }, [candles, patterns, gaps, height, t, markerFromIndex]);
 
   // ── Тихое live-обновление последнего бара (WebSocket) ─────────────────────
   // Не пересоздаём график: обновляем только OHLCV текущего незакрытого бара

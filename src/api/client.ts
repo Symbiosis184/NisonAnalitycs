@@ -7,6 +7,8 @@ import { detectGaps } from '../utils/gaps';
 import { BookZones } from '../utils/zone_voter';
 import { splitLiveBar } from '../utils/live_bar';
 import { parseMarket } from './market';
+import { generateTradingScenarios } from '../utils/signal_generator';
+import { getPatternPresentation } from '../utils/pattern_presentation';
 import type {
   AnalysisReport,
   MultiTFZonesDTO,
@@ -73,18 +75,33 @@ export class ApiClient {
     const candidates = scanPatternCandidates(closed, { context: { timeframe, market: patternMarket } });
     const detectedPatterns = detectPatterns(closed, timeframe, { market: patternMarket }, candidates);
     const zones = BookZones.collect(closed, market, candidates, detectedPatterns);
-    const patterns: PatternDTO[] = detectedPatterns.map(pattern => ({
-      name: pattern.name,
-      type: toPatternDirection(pattern.type),
-      candleIndex: pattern.candleIndex,
-      confirmed: pattern.confirmed,
-      status: pattern.status,
-      priceConfirmed: pattern.priceConfirmed,
-      priceDirection: pattern.priceDirection,
-      story: patternStory(pattern.name),
-      confirmedTime: pattern.confirmedTime,
-      confirmationIndex: pattern.confirmationIndex,
-    }));
+    const patterns: PatternDTO[] = detectedPatterns.map(pattern => {
+      const presentation = getPatternPresentation(pattern.name);
+      return {
+        name: pattern.name,
+        patternId: presentation?.id,
+        origin: presentation?.origin,
+        verification: presentation?.classification.verification,
+        ruleOrigin: presentation?.ruleOrigin,
+        type: toPatternDirection(pattern.type),
+        candleIndex: pattern.candleIndex,
+        confirmed: pattern.confirmed,
+        status: pattern.status,
+        priceConfirmed: pattern.priceConfirmed,
+        priceDirection: pattern.priceDirection,
+        story: patternStory(pattern.name),
+        confirmedTime: pattern.confirmedTime,
+        confirmationIndex: pattern.confirmationIndex,
+      };
+    });
+    const scenarios = generateTradingScenarios(closed, timeframe, {
+      market: patternMarket,
+      candidates,
+    });
+    const gaps = detectGaps(closed, market);
+    const sma10 = lastSma(closed, 10);
+    const sma65 = lastSma(closed, 65);
+    const lastClosedVolume = closed.length > 0 ? closed[closed.length - 1].volume : null;
 
     const previousClose = candles.length >= 2 ? candles[candles.length - 2].close : currentPrice;
     const priceChange = ticker ? ticker.priceChange : currentPrice - previousClose;
@@ -111,9 +128,19 @@ export class ApiClient {
       patterns,
       support: zones.support,
       resistance: zones.resistance,
-      gaps: detectGaps(closed, market),
-      sma10: lastSma(closed, 10),
-      sma65: lastSma(closed, 65),
+      gaps,
+      sma10,
+      sma65,
+      layers: {
+        A: { layer: 'A', patterns, support: zones.support, resistance: zones.resistance, gaps },
+        B: { layer: 'B', sma10, sma65, lastClosedVolume },
+        C: {
+          layer: 'C',
+          scenarios,
+          costs: { feeRate: 0, slippageRate: 0 },
+          entryAssumption: 'CONFIRMATION_CLOSE_RESEARCH',
+        },
+      },
       generated: Date.now(),
     };
   }
