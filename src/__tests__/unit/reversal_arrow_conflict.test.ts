@@ -35,30 +35,28 @@ function majorTrendWithRecentPullback(direction: 'up' | 'down'): Candle[] {
 // название и направление определяются предшествующим движением, а не самой свечой.
 const shadowCandle = () => c(102, 102.2, 97, 101.7);
 
-function confirmedDirections(candles: Candle[]) {
+function confirmedDirections(candles: Candle[], namePrefix?: string) {
   return detectPatterns(candles, 'D', { market: 'stocks' })
-    .filter(p => p.priceConfirmed && p.priceDirection)
+    .filter(p => (!namePrefix || p.name.startsWith(namePrefix)) && p.priceConfirmed && p.priceDirection)
     .map(p => p.priceDirection);
 }
 
 describe('Книжный контекст молота и модельно-специфическое подтверждение повешенного', () => {
-  it('завершённый молот не отменяется последующим подтверждением повешенного', () => {
-    const candles = [
-      ...majorTrendWithRecentPullback('up'),
-      shadowCandle(),
-      c(101.7, 102, 96, 96.5),
-    ];
-    const shadowIndex = candles.length - 2;
-    const patterns = detectPatterns(candles, 'D', { market: 'stocks' });
-    const hammer = patterns.find(p => p.name.startsWith('МОЛОТ'));
-    const hangingMan = patterns.find(p => p.name.startsWith('ПОВЕШЕННЫЙ'));
-
+  it('завершённый молот не отменяется последующей свечой, а повешенный подтверждается отдельно', () => {
+    const bearishNext = c(101.7, 102, 96, 96.5);
+    const downCandles = [...majorTrendWithRecentPullback('down'), shadowCandle(), bearishNext];
+    const downPatterns = detectPatterns(downCandles, 'D', { market: 'stocks' });
+    const hammer = downPatterns.find(p => p.name.startsWith('МОЛОТ'));
     expect(hammer?.priceDirection).toBe('bullish');
-    expect(hammer?.confirmationIndex).toBe(shadowIndex);
+    expect(hammer?.confirmationIndex).toBe(downCandles.length - 2);
+    expect(downPatterns.some(p => p.name.startsWith('ПОВЕШЕННЫЙ') && p.priceConfirmed)).toBe(false);
+
+    const upCandles = [...majorTrendWithRecentPullback('up'), shadowCandle(), bearishNext];
+    const upPatterns = detectPatterns(upCandles, 'D', { market: 'stocks' });
+    const hangingMan = upPatterns.find(p => p.name.startsWith('ПОВЕШЕННЫЙ'));
     expect(hangingMan?.priceDirection).toBe('bearish');
-    expect(hangingMan?.confirmationIndex).toBe(candles.length - 1);
-    expect(confirmedDirections(candles)).toContain('bullish');
-    expect(confirmedDirections(candles)).toContain('bearish');
+    expect(hangingMan?.confirmationIndex).toBe(upCandles.length - 1);
+    expect(upPatterns.some(p => p.name.startsWith('МОЛОТ') && p.priceConfirmed)).toBe(false);
   });
 
   it('бычье закрытие подтверждает молот, но не медвежий повешенный', () => {
@@ -69,6 +67,8 @@ describe('Книжный контекст молота и модельно-сп�
     ];
 
     expect(confirmedDirections(candles)).toContain('bullish');
-    expect(confirmedDirections(candles)).not.toContain('bearish');
+    // Независимая дожи-стрекоза может дать своё предупреждение на локальном
+    // подъёме; этот тест проверяет только отсутствие подтверждения повешенного.
+    expect(confirmedDirections(candles, 'ПОВЕШЕННЫЙ')).not.toContain('bearish');
   });
 });

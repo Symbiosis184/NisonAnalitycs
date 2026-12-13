@@ -1,9 +1,8 @@
 import { Candle } from './candle';
-import type { PatternContext } from './pattern_engine';
-import { ZoneVoter, timeframeKey } from './zone_voter';
-import { requiresPriceConfirmation } from './pattern_ids';
+import { PatternDetector, type PatternContext } from './pattern_engine';
+import { getPatternId, getPatternOrigin, isActiveBookPatternId, isDojiPatternName, requiresPriceConfirmation } from './pattern_ids';
 import { resolveSignalLifecycle } from './signal_lifecycle';
-import { scanPatternCandidates, type PatternCandidate } from './pattern_scanner';
+import { hasTweezerBookSignificance, scanPatternCandidates, type PatternCandidate } from './pattern_scanner';
 
 export type PatternStatus = 'pending' | 'confirmed' | 'cancelled';
 
@@ -11,7 +10,6 @@ export interface PatternResult {
   name: string;
   type: 'бычий' | 'медвежий' | 'нейтральный';
   candleIndex: number;
-  confidence: number;
   confirmed: boolean;
   /**
    * Направленная стрелка доступна после завершения модели и, где это требуется
@@ -22,16 +20,14 @@ export interface PatternResult {
   /** Направление стрелки; нейтральные модели самостоятельного направления не имеют. */
   priceDirection?: 'bullish' | 'bearish';
   status?: PatternStatus;
-  hasVolume: boolean;
-  atLevel: boolean;
   confirmedTime: number | null;
   /** Абсолютный индекс закрытого бара, подтвердившего модель. */
   confirmationIndex: number | null;
 }
 
 /**
- * ИСПРАВЛЕНО: единый словарь длительностей баров. '1M'/'1m' — минута,
- * '1MO'/'MO'/'M' — месяц. Рассинхрон с zone_voter.timeframeKey устранён.
+ * Единый словарь длительностей баров. '1M'/'1m' — минута,
+ * '1MO'/'MO'/'M' — месяц.
  */
 function tfDurationMs(tf: string): number | undefined {
   const t = String(tf).trim();
@@ -55,18 +51,13 @@ function barCloseTime(bar: Candle, tfMs: number | undefined): number {
   return tfMs ? bar.time + tfMs : bar.time;
 }
 
-export const PATTERN_DISPLAY_WINDOW = 80;
-
-export function sortPatternsForDisplay<T extends { candleIndex: number; confirmed: boolean; confidence: number }>(
+/** Полная книжная история: сортировка не скрывает и не ранжирует наблюдения баллом. */
+export function sortPatternsForDisplay<T extends { candleIndex: number; confirmed: boolean }>(
   patterns: T[],
-  totalCandles: number,
+  _totalCandles?: number,
 ): T[] {
-  return [...patterns]
-    .filter(p => p.candleIndex >= totalCandles - PATTERN_DISPLAY_WINDOW)
-    .sort((a, b) =>
-      b.candleIndex - a.candleIndex ||
-      Number(b.confirmed) - Number(a.confirmed) ||
-      b.confidence - a.confidence);
+  return [...patterns].sort((a, b) =>
+    b.candleIndex - a.candleIndex || Number(b.confirmed) - Number(a.confirmed));
 }
 
 export function detectPatterns(
@@ -77,15 +68,17 @@ export function detectPatterns(
 ): PatternResult[] {
   const patterns: PatternResult[] = [];
   const tfMs = tfDurationMs(timeframe);
-  const candidates = suppliedCandidates ?? scanPatternCandidates(candles, {
+  const candidates = (suppliedCandidates ?? scanPatternCandidates(candles, {
     context: { ...context, timeframe },
+  })).filter(candidate => {
+    const id = getPatternId(candidate.name);
+    return id !== null && isActiveBookPatternId(id);
   });
 
   for (const candidate of candidates) {
     const i = candidate.patternEndIdx;
     const candle = candles[i];
     const prior = candles.slice(0, candidate.patternStartIdx);
-    const zonePrev = prior.length > 130 ? prior.slice(-120) : prior;
     const type = candidate.direction === 'long'
       ? 'бычий'
       : candidate.direction === 'short' ? 'медвежий' : 'нейтральный';
@@ -119,89 +112,65 @@ export function detectPatterns(
     }
 
     const confirmed = status === 'confirmed';
+    const id = getPatternId(candidate.name);
+    // ЯС гл. 8: дожи остаётся нейтральной по типу и не создаёт торговый сценарий,
+    // но на вершине после роста является медвежьим предупреждением. В основании
+    // одиночной дожи нужно более сильное подтверждение, поэтому бычьей стрелки нет.
+    const dojiWarningDirection = type === 'нейтральный' && isDojiPatternName(candidate.name)
+      && PatternDetector.isDojiContextSignificant(candles, i, timeframe)
+      ? PatternDetector.getDojiContextDirection(prior)
+      : null;
     const signalDirection = type === 'нейтральный'
-      ? null
+      ? dojiWarningDirection
       : candidate.direction === 'short' ? 'short' : 'long';
 
     // Завершённая направленная модель получает стрелку на своём последнем баре;
     // модели с отдельным подтверждением — только на фактическом баре lifecycle.
-    // Нейтральный дожи остаётся предупреждением и не превращается в сигнал
-    // покупки или продажи по проектному направлению предшествующего тренда.
-    const priceConfirmed = confirmed && signalDirection !== null;
+    // На D и младше второстепенный пинцет без книжной значимости остаётся в
+    // списке распознанных моделей, но не получает направленную стрелку (ЯС гл. 6).
+    const bookSignificant = (id !== 'TWEEZER_BOTTOM' && id !== 'TWEEZER_TOP')
+      || hasTweezerBookSignificance(candidate, candidates, candles, timeframe);
+    const priceConfirmed = confirmed && signalDirection !== null && bookSignificant;
     const priceDirection = priceConfirmed
       ? signalDirection === 'long' ? 'bullish' : 'bearish'
       : undefined;
 
     const confirmBar = confirmationIndex === null ? null : candles[confirmationIndex];
     const confirmedTime = confirmBar ? barCloseTime(confirmBar, tfMs) : null;
-    const volumePeriod = Math.min(20, prior.length);
-    const hasVolume = volumePeriod > 0 && candle.volume >
-      (prior.slice(-volumePeriod).reduce((sum, c) => sum + c.volume, 0) / volumePeriod) * 1.3;
-
-    // Эвристический балл ранжирования, а не вероятность прибыли.
-    let confidence = 50;
-    if (candidate.formationSize >= 3) confidence = 65;
-    else if (candidate.formationSize === 2 && candidate.name.includes('ПОГЛОЩЕНИЕ')) confidence = 62;
-    else if (candidate.name.includes('ЗВЕЗДА')) confidence = 63;
-
-    const zoneMarket = context.market === 'stocks' ? 'stock' : 'crypto';
-    const zoneOffset = prior.length - zonePrev.length;
-    const zoneCandidates = candidates.flatMap(candidate => {
-      const patternStartIdx = candidate.patternStartIdx - zoneOffset;
-      const patternEndIdx = candidate.patternEndIdx - zoneOffset;
-      if (patternStartIdx < 0 || patternEndIdx < 0 || patternEndIdx >= zonePrev.length) return [];
-      if (patternEndIdx < zonePrev.length - 120) return [];
-      const center = (candidate.patternLow + candidate.patternHigh) / 2;
-      if (Math.abs(center - candle.close) > candle.close * 0.04) return [];
-      return [{ ...candidate, patternStartIdx, patternEndIdx }];
-    }).slice(-30);
-    const atLevel = type === 'бычий'
-      ? ZoneVoter.isNearSupport(candle.close, zonePrev, 0.015, timeframeKey(timeframe), candle.low, zoneMarket, zoneCandidates)
-      : type === 'медвежий'
-        ? ZoneVoter.isNearResistance(candle.close, zonePrev, 0.015, timeframeKey(timeframe), candle.high, zoneMarket, zoneCandidates)
-        : false;
-
-    if (confirmed) confidence += 15;
-    // Объём остаётся информационным контекстом, но не меняет балл модели.
-    if (atLevel) confidence += 7;
-    if (candidate.name.includes('ОБЪЁМ')) confidence += 5;
-    if (candidate.name.includes('ПОДДЕРЖКИ') || candidate.name.includes('СОПРОТИВЛЕНИЯ')) confidence += 5;
-    if (type === 'нейтральный') confidence = Math.min(confidence, 45);
-    confidence = Math.min(92, confidence);
 
     patterns.push({
       name: candidate.name,
       type,
       candleIndex: i,
-      confidence,
       confirmed,
       priceConfirmed,
       priceDirection,
       status,
-      hasVolume,
-      atLevel,
       confirmedTime,
       confirmationIndex,
     });
   }
 
-  // Распознанное книжное наблюдение не скрывается проектным баллом confidence.
-  // Отбрасываются только модели, чьё обязательное подтверждение не выполнено.
-  const filtered = patterns.filter(p => p.status !== 'cancelled');
-  return sortPatternsForDisplay(filtered, candles.length).slice(0, 24);
+  // Неуспешное обязательное подтверждение отменяет наблюдение. Остальная история
+  // возвращается полностью; компактное представление остаётся задачей UI.
+  return sortPatternsForDisplay(patterns.filter(p => p.status !== 'cancelled'), candles.length);
 }
 
 export function patternStory(pattern: string): string {
   const p = pattern.toUpperCase();
+  const id = getPatternId(pattern);
+  if (id && ['PROJECT_ADAPTATION', 'PROJECT_CONTEXT'].includes(getPatternOrigin(id))) {
+    return 'Старый идентификатор сохранён для совместимости и не участвует в книжном анализе.';
+  }
 
   if (p.includes('СКАТИВШАЯСЯ ЗВЕЗДА ДОЖИ')) {
     return 'Скатившаяся звезда дожи: во время роста дожи образует разрыв вниз, а следующая чёрная свеча — ещё один разрыв вниз; медвежья модель (ЗГ, гл. 3).';
   }
   if (p.includes('РАЗРЫВАЮЩИЙ ДОЖИ ВВЕРХ')) {
-    return 'Дожи с разрывом вверх во время роста: бычий аналог, допущенный Нисоном как обобщение; ждём подтверждения следующей сессии, сильная чёрная свеча отменяет сценарий (ЗГ, гл. 3).';
+    return 'Дожи с разрывом вверх во время роста: медвежий аналог разрывающего дожи; ждём подтверждения следующей сессии, сильная белая свеча отменяет предупреждение (ЗГ, гл. 3).';
   }
   if (p.includes('РАЗРЫВАЮЩИЙ ДОЖИ ВНИЗ')) {
-    return 'Дожи с разрывом вниз во время спада: ждём подтверждения следующей сессии; сильная белая свеча может образовать утреннюю звезду и отменить продажу (ЗГ, гл. 3).';
+    return 'Дожи с разрывом вниз во время спада: ждём бычьего подтверждения следующей сессии; сильная белая свеча может завершить утреннюю звезду и подтвердить предупреждение (ЗГ, гл. 3).';
   }
   if (p.includes('ТРИ ЗВЕЗДЫ')) {
     return 'Три дожи, средняя из которых — звезда: редкое предупреждение о возможном развороте, а не самостоятельный торговый вход (гл. 8 ЯС).';
@@ -236,15 +205,6 @@ export function patternStory(pattern: string): string {
   if (p.includes('ОСНОВАНИЕ СКОВОРОДА')) {
     return 'Дуга из маленьких тел в основании: обычно подтверждается окном вверх; Нисон также показывает непрерывный вариант с сильной подтверждающей белой свечой (гл. 6 ЯС).';
   }
-  if (p.includes('ТОЛЧОК (БЫЧИЙ)')) {
-    return 'Бычий толчок: во время роста белая свеча закрывается внутри предыдущего чёрного тела, но не выше его середины; это отдельный бычий контекст, не медвежья модель продолжения спада (гл. 4 ЯС).';
-  }
-  if (p.includes('ДЛИННАЯ') && p.includes('ОТКАТЕ')) {
-    return 'Длинная свеча на откате в тренде: после локального отката покупатели (продавцы) вернули инициативу одним сильным движением; вход по направлению тренда (гл. 4 ЯС).';
-  }
-  if (p.includes('ТЕСТ ПОДДЕРЖКИ') || p.includes('ТЕСТ СОПРОТИВЛЕНИЯ')) {
-    return 'Тест уровня в тренде: свеча коснулась MA/зоны тенью и закрылась в пользу тренда — уровень защищён (гл. 11, 13 ЯС).';
-  }
   if (p.includes('КЛЮЧЕВОЙ РАЗВОРОТ')) {
     return 'Ключевой разворотный день: новый экстремум с закрытием за предыдущей ценой закрытия — базовый сигнал разворота (глоссарий ЯС).';
   }
@@ -253,9 +213,6 @@ export function patternStory(pattern: string): string {
   }
   if (p.includes('СПРУЖИНИВАНИЕ')) {
     return 'Нижнее спружинивание: ложный пробой дна с возвратом внутрь диапазона — бычий сигнал из зоны «ва» (гл. 11 ЯС).';
-  }
-  if (p.includes('ПРОРЫВ КОНСОЛИДАЦИИ')) {
-    return 'Зона «ва» прорвана длинной свечой на повышенном объёме — сигнал продолжения в направлении прорыва (гл. 7 ЯС).';
   }
   if (p.includes('ПЕРЕВЁРНУТЫЙ МОЛОТ')) {
     return 'Малое тело внизу и длинная верхняя тень после снижения: ждём бычьего подтверждения следующей свечой (гл. 5 ЯС).';
@@ -341,9 +298,6 @@ export function patternStory(pattern: string): string {
   if (p.includes('БАШЕН')) {
     return 'Башня: длинные свечи до и после консолидации — резкая смена тренда (гл. 6 ЯС).';
   }
-  if (p.includes('ЛЕСТНИЧНОЕ')) {
-    return 'Лестничное дно: серия чёрных свечей со снижающимися закрытиями, затем разворотная белая (вспомогательная модель, вне канона: у Нисона не описана; геометрия — проектная формализация).';
-  }
   if (p.includes('ПОКИНУТЫЙ МЛАДЕНЕЦ')) {
     return 'Покинутый младенец: дожи с гэпами в обе стороны — редкий и очень сильный сигнал разворота (гл. 5 ЯС).';
   }
@@ -354,7 +308,7 @@ export function patternStory(pattern: string): string {
     return 'Гэп смежных белых свечей вниз: две белые свечи после гэпа вниз на падающем рынке — медвежий сигнал продолжения; белые свечи лишь частично закрывают короткие позиции (гл. 7 ЯС).';
   }
   if (p.includes('ГЭП СМЕЖНЫХ')) {
-    return 'Гэп смежных белых свечей: две сходные бычьи свечи после гэпа вверх — продолжение роста (гл. 7 ЯС).';
+    return 'Гэп смежных белых свечей: две сходные бычьи свечи после гэпа вверх; бычье подтверждение — закрытие следующей сессии выше их максимумов (гл. 7 ЯС).';
   }
   if (p.includes('ГЭП НА МАКСИМУМАХ')) {
     return 'Гэп на максимумах: консолидация прорвана гэпом вверх — продолжение роста (гл. 7 ЯС).';
@@ -377,14 +331,14 @@ export function patternStory(pattern: string): string {
   if (p.includes('ПОЯСА')) {
     return 'Захват за пояс: длинная свеча с открытием на экстремуме сессии — разворот в области низких/высоких цен (гл. 6 ЯС).';
   }
+  if (p.includes('ДВОЙНОЙ ТОЛЧОК')) {
+    return 'Две соседние модели толчка: книга придаёт повторному появлению бычий характер; это предупреждение, а не автоматический вход (гл. 4 ЯС).';
+  }
+  if (p.includes('ТОЛЧОК (БЫЧИЙ)')) {
+    return 'Толчок на растущем рынке: по прямому правилу Нисона такая геометрия имеет бычий, а не медвежий смысл (гл. 4 ЯС).';
+  }
   if (p.includes('НИЖЕ ШЕИ') || p.includes('НА ШЕЕ') || p.includes('ТОЛЧОК')) {
-    return 'Модели продолжения спада: белая свеча закрывается у минимума/закрытия/внутри тела чёрной — медведи сохраняют контроль (гл. 4 ЯС).';
-  }
-  if (p.includes('НАКОПЛЕНИЕ')) {
-    return 'Накопление: малоподвижные цены + высокий объём у дна — крупные игроки скупают (гл. 2, 15 ЯС).';
-  }
-  if (p.includes('РАСПРЕДЕЛЕНИЕ')) {
-    return 'Распределение: малоподвижные цены + высокий объём у потолка — крупные игроки продают (гл. 2, 15 ЯС).';
+    return 'Модели продолжения спада: белая свеча закрывается у минимума/закрытия/внутри тела чёрной; подтверждение — выход ниже минимума белой свечи (гл. 4 ЯС).';
   }
   return 'Модель предупреждает о вероятном завершении предыдущей тенденции; ждём подтверждения (гл. 4 ЯС).';
 }

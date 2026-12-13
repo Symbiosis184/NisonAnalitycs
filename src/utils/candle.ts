@@ -51,20 +51,10 @@ export class Candle {
     return this.close < this.open;
   }
 
-  // P3-1: проектное решение — свеча с нулевым диапазоном (O=H=L=C) НЕ считается
-  // дожи: это признак неликвидности/отсутствия торгов, а не каноническая модель
-  // нерешительности Нисона (ЯС, гл. «Доджи»). totalRange === 0 → false.
+  // Дожи — точное совпадение открытия и закрытия. Свеча без диапазона не
+  // классифицируется как модель нерешительности.
   get isDoji(): boolean {
-    if (this.totalRange <= 0) return false;
-    return this.body < this.totalRange * 0.1;
-  }
-
-  get isLongCandle(): boolean {
-    return this.body > this.totalRange * 0.6;
-  }
-
-  get isShortCandle(): boolean {
-    return this.body < this.totalRange * 0.3;
+    return this.totalRange > 0 && this.open === this.close;
   }
 
   /**
@@ -85,9 +75,7 @@ export class Candle {
     return this.high < other.high && this.low > other.low;
   }
 
-  // P1-3: канон ЯС, глава «Окна» (гэп = разрыв ДИАПАЗОНОВ свечей, а не open-vs-close;
-  // см. корректную реализацию в gaps.ts). Прежняя семантика `open < other.close`
-  // противоречила канону; использований в коде/тестах не было.
+  // ЯС, глава «Окна»: гэп — разрыв диапазонов свечей, а не open-vs-close.
   gapDownFrom(other: Candle): boolean {
     return this.high < other.low;
   }
@@ -95,4 +83,37 @@ export class Candle {
   gapUpFrom(other: Candle): boolean {
     return this.low > other.high;
   }
+}
+
+function average(values: readonly number[]): number | null {
+  return values.length === 0
+    ? null
+    : values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+/**
+ * Операционная форма книжного «длинного тела»: тело больше среднего тела уже
+ * закрытой предыстории и превышает сумму собственных теней. Окна и множители
+ * отсутствуют; это не числовая цитата Нисона.
+ */
+export function isLongBodyRelative(candle: Candle, previous: readonly Candle[]): boolean {
+  const averageBody = average(previous.map(item => item.body));
+  return averageBody !== null && candle.body > averageBody &&
+    candle.body > candle.upperWick + candle.lowerWick;
+}
+
+/** Зеркальное относительное определение малого тела по закрытой предыстории. */
+export function isSmallBodyRelative(candle: Candle, previous: readonly Candle[]): boolean {
+  if (candle.isDoji) return true;
+  const averageBody = average(previous.map(item => item.body));
+  return averageBody !== null && candle.body < averageBody &&
+    candle.body < candle.upperWick + candle.lowerWick;
+}
+
+/** Обе тени необычно длинны относительно соответствующих теней предыстории. */
+export function hasLongShadowPairRelative(candle: Candle, previous: readonly Candle[]): boolean {
+  const averageUpper = average(previous.map(item => item.upperWick));
+  const averageLower = average(previous.map(item => item.lowerWick));
+  return averageUpper !== null && averageLower !== null &&
+    candle.upperWick > averageUpper && candle.lowerWick > averageLower;
 }

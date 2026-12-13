@@ -11,8 +11,6 @@ export const PRICING_ENABLED = false;
 
 // Code-splitting: тяжёлые страницы грузятся лениво отдельными чанками
 const Analysis = lazy(() => import('./pages/Analysis'));
-const SignalJournal = lazy(() => import('./components/SignalJournal'));
-const BacktestPage = lazy(() => import('./pages/Backtest'));
 // Страница «Тарифы» временно закрыта (PRICING_ENABLED=false): lazy-импорт не
 // выполняется, поэтому чанк Pricing даже не попадает в продакшн-сборку.
 // Открыть: PRICING_ENABLED=true выше.
@@ -41,22 +39,6 @@ export default function App() {
                 <ErrorBoundary key="analysis">
                   <Analysis />
                 </ErrorBoundary>
-              </Suspense>
-            }
-          />
-          <Route
-            path="journal"
-            element={
-              <Suspense fallback={<PageFallback />}>
-                <SignalJournal />
-              </Suspense>
-            }
-          />
-          <Route
-            path="backtest"
-            element={
-              <Suspense fallback={<PageFallback />}>
-                <BacktestPage />
               </Suspense>
             }
           />

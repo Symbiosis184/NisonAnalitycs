@@ -1,6 +1,5 @@
-// pattern_ids.ts — стабильные идентификаторы свечных моделей (П.7).
-// ВАЖНО: ID неизменяемы — на них завязаны сохранённые журналы сигналов.
-// ИСПРАВЛЕНО: маппинг «ниже шеи / на шее» (гл. 4 ЯС), добавлены новые модели.
+// Стабильные идентификаторы моделей. ID не переименовываются и не
+// переиспользуются: это сохраняет совместимость ранее выданных данных.
 
 export type PatternId =
   // гл. 3 ЯС: односвечные теневые
@@ -48,6 +47,48 @@ export type PatternId =
   | 'LEVEL_TEST_BULL' | 'LEVEL_TEST_BEAR'
   | 'TREND_PULLBACK_WHITE' | 'TREND_PULLBACK_BLACK'
   | 'CONSOLIDATION_BREAKOUT_BULL' | 'CONSOLIDATION_BREAKOUT_BEAR';
+
+export type PatternOrigin =
+  | 'BOOK_PATTERN'
+  | 'BOOK_TECHNIQUE'
+  | 'BOOK_UNFORMALIZED'
+  | 'PROJECT_ADAPTATION'
+  | 'PROJECT_CONTEXT';
+
+/** Книжные наблюдения и техники, которые не являются самостоятельным входом. */
+const BOOK_TECHNIQUE_IDS: ReadonlySet<PatternId> = new Set([
+  'RECORD_SESSION_HIGHS', 'RECORD_SESSION_LOWS', 'SPRING', 'UPTHRUST',
+  'KEY_REVERSAL_BULL', 'KEY_REVERSAL_BEAR',
+]);
+
+/** Есть в книгах, но активной однозначной реализации в текущем сканере нет. */
+export const DISABLED_BOOK_PATTERN_IDS: ReadonlySet<PatternId> = new Set([
+  'DUMPLING_TOP', 'FRY_PAN_BOTTOM', 'THREE_MOUNTAINS', 'THREE_RIVERS',
+  'THREE_BUDDHA_TOP', 'INVERTED_THREE_BUDDHA',
+]);
+
+/** Старые ID сохранены только для чтения прошлых записей и не сканируются. */
+const PROJECT_ADAPTATION_IDS: ReadonlySet<PatternId> = new Set([
+  'LADDER_BOTTOM', 'VOL_SPIN_ACCUMULATION', 'VOL_SPIN_DISTRIBUTION',
+  'CONSOLIDATION_BREAKOUT_BULL', 'CONSOLIDATION_BREAKOUT_BEAR',
+]);
+const PROJECT_CONTEXT_IDS: ReadonlySet<PatternId> = new Set([
+  'LEVEL_TEST_BULL', 'LEVEL_TEST_BEAR',
+  'TREND_PULLBACK_WHITE', 'TREND_PULLBACK_BLACK',
+]);
+
+export function getPatternOrigin(id: PatternId): PatternOrigin {
+  if (PROJECT_ADAPTATION_IDS.has(id)) return 'PROJECT_ADAPTATION';
+  if (PROJECT_CONTEXT_IDS.has(id)) return 'PROJECT_CONTEXT';
+  if (DISABLED_BOOK_PATTERN_IDS.has(id)) return 'BOOK_UNFORMALIZED';
+  if (BOOK_TECHNIQUE_IDS.has(id)) return 'BOOK_TECHNIQUE';
+  return 'BOOK_PATTERN';
+}
+
+export function isActiveBookPatternId(id: PatternId): boolean {
+  const origin = getPatternOrigin(id);
+  return origin === 'BOOK_PATTERN' || origin === 'BOOK_TECHNIQUE';
+}
 
 export const CANONICAL_PATTERN_NAMES: ReadonlyArray<[string, PatternId]> = [
   // Порядок важен: сначала специфичные имена, потом общие.
@@ -116,8 +157,7 @@ export const CANONICAL_PATTERN_NAMES: ReadonlyArray<[string, PatternId]> = [
   ['ТОЛЧОК (БЫЧИЙ)', 'THRUSTING_BULL'],
   ['ТОЛЧОК', 'THRUSTING'],
   ['ДВОЙНОЙ ТОЛЧОК (БЫЧИЙ)', 'DOUBLE_THRUSTING_BULL'],
-  // ОТМЕНА ошибочного P0-3: downgap side-by-side white lines (гл. 7 ЯС,
-  // глоссарий А) — две БЕЛЫЕ свечи после гэпа вниз, медвежье продолжение.
+  // Гл. 7 ЯС, глоссарий А: две БЕЛЫЕ свечи после гэпа вниз — медвежье продолжение.
   ['ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)', 'SIDE_BY_SIDE_GAP_DOWN'],
   ['ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ', 'SIDE_BY_SIDE_GAP'],
   ['ВОСХОДЯЩИЕ ТРИ МЕТОДА', 'RISE_THREE_METHODS'],
@@ -134,7 +174,6 @@ export const CANONICAL_PATTERN_NAMES: ReadonlyArray<[string, PatternId]> = [
   ['ПРОРЫВ КОНСОЛИДАЦИИ (МЕДВЕЖИЙ)', 'CONSOLIDATION_BREAKOUT_BEAR'],
   ['КЛЮЧЕВОЙ РАЗВОРОТ (БЫЧИЙ)', 'KEY_REVERSAL_BULL'],
   ['КЛЮЧЕВОЙ РАЗВОРОТ (МЕДВЕЖИЙ)', 'KEY_REVERSAL_BEAR'],
-  // ИСПРАВЛЕНО: опечатка EGULFING → ENGULFING.
   ['ПОСЛЕДНЕЕ ПОГЛОЩЕНИЕ (ОСНОВАНИЕ)', 'LAST_ENGULFING_BOTTOM'],
   ['ПОСЛЕДНЕЕ ПОГЛОЩЕНИЕ (ВЕРШИНА)', 'LAST_ENGULFING_TOP'],
   ['НАКОПЛЕНИЕ', 'VOL_SPIN_ACCUMULATION'],
@@ -169,7 +208,7 @@ export function matchesPatternId(patternName: string, ids: readonly PatternId[])
 
 /**
  * Разворотные модели по канону Нисона.
- * ИСПРАВЛЕНО: «толчок» / «ниже шеи» / «на шее» — это ПРОДОЛЖЕНИЯ (гл. 4 ЯС),
+ * «Толчок» / «ниже шеи» / «на шее» — это ПРОДОЛЖЕНИЯ (гл. 4 ЯС),
  * не развороты. «Отбитое наступление» и «торможение» — нейтральные.
  */
 export const REVERSAL_PATTERN_IDS: readonly PatternId[] = [
@@ -190,7 +229,7 @@ export const REVERSAL_PATTERN_IDS: readonly PatternId[] = [
   'COUNTERATTACK_BULL', 'COUNTERATTACK_BEAR',
   'LAST_ENGULFING_BOTTOM', 'LAST_ENGULFING_TOP',
   'KEY_REVERSAL_BULL', 'KEY_REVERSAL_BEAR',
-  'SPRING', 'UPTHRUST',
+  'SPRING', 'UPTHRUST', 'THRUSTING_BULL', 'DOUBLE_THRUSTING_BULL',
 ];
 
 export function isReversalPatternName(patternName: string): boolean {
@@ -218,7 +257,7 @@ export function isDojiPatternName(patternName: string): boolean {
 export const CONFIRMATION_REQUIRED_IDS: readonly PatternId[] = [
   'INVERTED_HAMMER', 'HANGING_MAN', 'TWO_CROWS', 'DOJI_STAR_TOP', 'DOJI_STAR_BOTTOM',
   'GAPPING_DOJI_UP', 'GAPPING_DOJI_DOWN', 'THREE_WINDOWS_UP', 'THREE_WINDOWS_DOWN',
-  'THRUSTING', 'IN_NECK', 'ON_NECK',
+  'THRUSTING', 'IN_NECK', 'ON_NECK', 'SIDE_BY_SIDE_GAP',
   'LAST_ENGULFING_BOTTOM', 'LAST_ENGULFING_TOP',
 ];
 
@@ -231,54 +270,5 @@ export function requiresNextCandleConfirmation(patternName: string): boolean {
   return requiresPriceConfirmation(patternName);
 }
 
-/**
- * Количество свечей в формации — единый источник для границ.
- * ИСПРАВЛЕНО: явная размерность вместо строкового маппинга по подстрокам.
- */
-export const PATTERN_CANDLE_COUNTS: Readonly<Record<PatternId, number>> = {
-  HAMMER: 1, IMPERFECT_HAMMER: 1, INVERTED_HAMMER: 1,
-  HANGING_MAN: 1, SHOOTING_STAR: 1,
-  DOJI: 1, DRAGONFLY_DOJI: 1, GRAVESTONE_DOJI: 1,
-  LONG_LEGGED_DOJI: 1, RICKSHAW_MAN: 1, HIGH_WAVE: 1,
-  SPRING: 1, UPTHRUST: 1,
-  VOL_SPIN_ACCUMULATION: 1, VOL_SPIN_DISTRIBUTION: 1,
-  LEVEL_TEST_BULL: 1, LEVEL_TEST_BEAR: 1,
-  TREND_PULLBACK_WHITE: 1, TREND_PULLBACK_BLACK: 1,
-  BULLISH_ENGULFING: 2, BEARISH_ENGULFING: 2,
-  LAST_ENGULFING_BOTTOM: 2, LAST_ENGULFING_TOP: 2,
-  KEY_REVERSAL_BULL: 2, KEY_REVERSAL_BEAR: 2,
-  DARK_CLOUD_COVER: 2, PIERCING_PATTERN: 2,
-  BULL_HARAMI: 2, BEAR_HARAMI: 2,
-  BULL_HARAMI_CROSS: 2, BEAR_HARAMI_CROSS: 2,
-  TWEEZER_BOTTOM: 2, TWEEZER_TOP: 2,
-  BELT_HOLD_BULL: 1, BELT_HOLD_BEAR: 1,
-  COUNTERATTACK_BULL: 2, COUNTERATTACK_BEAR: 2,
-  SEPARATING_LINE_BULL: 2, SEPARATING_LINE_BEAR: 2,
-  IN_NECK: 2, ON_NECK: 2, THRUSTING: 2, THRUSTING_BULL: 2,
-  STALLED: 2,
-  MORNING_STAR: 3, EVENING_STAR: 3,
-  MORNING_DOJI_STAR: 3, EVENING_DOJI_STAR: 3,
-  DOJI_STAR_TOP: 2, DOJI_STAR_BOTTOM: 2, TRI_STAR_TOP: 3, TRI_STAR_BOTTOM: 3,
-  GAPPING_DOJI_UP: 2, GAPPING_DOJI_DOWN: 2, COLLAPSING_DOJI_STAR: 3,
-  UNIQUE_THREE_RIVER_BOTTOM: 3,
-  ABANDONED_BABY_BOTTOM: 3, ABANDONED_BABY_TOP: 3,
-  THREE_WHITE_SOLDIERS: 3, THREE_BLACK_CROWS: 3, THREE_IDENTICAL_CROWS: 3,
-  TWO_CROWS: 3, ADVANCE_BLOCK: 3,
-  SIDE_BY_SIDE_GAP: 3, SIDE_BY_SIDE_GAP_DOWN: 3, TASUKI_UP_GAP: 3, TASUKI_DOWN_GAP: 3,
-  DOUBLE_THRUSTING_BULL: 4,
-  RISE_THREE_METHODS: 5, FALL_THREE_METHODS: 5,
-  TATAMI: 5, LADDER_BOTTOM: 5,
-  TOWER_TOP: 6, TOWER_BOTTOM: 6,
-  GAPPING_PLAY_HIGH: 7, GAPPING_PLAY_LOW: 7, TWO_BLACK_GAPPING: 3,
-  THREE_WINDOWS_UP: 4, THREE_WINDOWS_DOWN: 4,
-  DUMPLING_TOP: 6, FRY_PAN_BOTTOM: 6,
-  RECORD_SESSION_HIGHS: 8, RECORD_SESSION_LOWS: 8,
-  CONSOLIDATION_BREAKOUT_BULL: 6, CONSOLIDATION_BREAKOUT_BEAR: 6,
-  THREE_MOUNTAINS: 12, THREE_RIVERS: 12, THREE_BUDDHA_TOP: 12, INVERTED_THREE_BUDDHA: 12,
-};
-
-/** Размерность формации по имени паттерна. */
-export function getPatternCandleCount(patternName: string): number {
-  const id = getPatternId(patternName);
-  return id ? PATTERN_CANDLE_COUNTS[id] : 1;
-}
+// Размер конкретной формации возвращает детектор. Типовое число по ID не
+// используется: пинцеты, звёзды, башни, окна и методы имеют переменную длину.

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { BarChart3, TrendingUp, BookOpen, FlaskConical, Heart, CreditCard, Globe, ChevronDown } from 'lucide-react';
+import { BarChart3, TrendingUp, Heart, CreditCard, Globe, ChevronDown } from 'lucide-react';
 import SupportModal from './SupportModal';
 import ContextMenu from './ContextMenu';
 import { PRICING_ENABLED } from '../App';
@@ -156,28 +156,6 @@ export default function Layout() {
                 <TrendingUp className="w-4 h-4" />
                 {t('Обзор')}
               </Link>
-              <Link
-                to="/journal"
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  location.pathname === '/journal'
-                    ? 'bg-amber-500/10 text-amber-400'
-                    : 'text-gray-400 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                <BookOpen className="w-4 h-4" />
-                {t('Журнал')}
-              </Link>
-              <Link
-                to="/backtest"
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  location.pathname === '/backtest'
-                    ? 'bg-amber-500/10 text-amber-400'
-                    : 'text-gray-400 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                <FlaskConical className="w-4 h-4" />
-                {t('Бэктест')}
-              </Link>
               {/* Ссылка «Тарифы» скрыта, пока страница закрыта (PRICING_ENABLED=false в App.tsx) */}
               {PRICING_ENABLED && (
                 <Link
@@ -231,28 +209,6 @@ export default function Layout() {
             >
               <TrendingUp className="w-3.5 h-3.5" />
               {t('Обзор')}
-            </Link>
-            <Link
-              to="/journal"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                location.pathname === '/journal'
-                  ? 'bg-amber-500/10 text-amber-400'
-                  : 'text-gray-400 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              {t('Журнал')}
-            </Link>
-            <Link
-              to="/backtest"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                location.pathname === '/backtest'
-                  ? 'bg-amber-500/10 text-amber-400'
-                  : 'text-gray-400 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              <FlaskConical className="w-3.5 h-3.5" />
-              {t('Бэктест')}
             </Link>
             {/* Ссылка «Тарифы» скрыта, пока страница закрыта (PRICING_ENABLED=false в App.tsx) */}
             {PRICING_ENABLED && (

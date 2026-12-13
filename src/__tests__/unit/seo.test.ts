@@ -5,8 +5,6 @@ import {
   prettyTicker,
   dashboardMeta,
   analysisMeta,
-  backtestMeta,
-  journalMeta,
   allSitemapPages,
   buildSitemapXml,
 } from '../../utils/seo';
@@ -18,7 +16,7 @@ describe('seo meta', () => {
   });
 
   it('title и description укладываются в разумную длину (не обрезаются в сниппете)', () => {
-    const metas = [dashboardMeta(), backtestMeta(), journalMeta(), ...SEO_SYMBOLS.map((s) => analysisMeta(s.symbol))];
+    const metas = [dashboardMeta(), ...SEO_SYMBOLS.map((s) => analysisMeta(s.symbol))];
     for (const m of metas) {
       expect(m.title.length).toBeLessThanOrEqual(75);
       expect(m.description.length).toBeGreaterThanOrEqual(60);
@@ -39,6 +37,13 @@ describe('seo meta', () => {
     const m = analysisMeta('tonusdt');
     expect(m.title).toContain('TON/USDT');
     expect(m.path).toBe('/analysis/TONUSDT'); // канонический верхний регистр
+  });
+
+  it('не рекламирует удалённые торговые разделы и обещания', () => {
+    const text = allSitemapPages().flatMap(page => [page.path, page.title, page.description]).join('\n').toLowerCase();
+    for (const removed of ['/backtest', '/journal', 'бэктест', 'журнал', 'стоп', 'цел', 'consensus', 'volume profile']) {
+      expect(text).not.toContain(removed);
+    }
   });
 });
 

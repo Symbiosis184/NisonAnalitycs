@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import Seo from '../components/ui/Seo';
 import { dashboardMeta } from '../utils/seo';
-import { TrendingUp, TrendingDown, Activity, BarChart2, AlertCircle, RefreshCw, Target, Shield, Search, X, BookOpen } from 'lucide-react';
+import { TrendingUp, TrendingDown, Activity, AlertCircle, RefreshCw, Target, Shield, Search, X, BookOpen } from 'lucide-react';
 import { api } from '../api/client';
 import type { MarketOverviewItem as MarketOverview } from '../api/types';
 import { formatPrice, formatVolume } from '../utils/format';
@@ -13,7 +13,6 @@ import { marketLabel, STOCK_SUFFIX } from '../api/market';
 import { useI18n } from '../i18n';
 import UpdateBanner from '../components/UpdateBanner';
 import { useBuildUpdate } from '../hooks/useBuildUpdate';
-import { useAutoJournalSignals } from '../hooks/useAutoJournalSignals';
 
 
 /** Переключатель рынков Crypto / TradFi (акции США). */
@@ -43,200 +42,60 @@ function MarketTabs({ value, onChange }: { value: MarketKind; onChange: (m: Mark
 /** Тело карточки инструмента — переиспользуется для топ-8 и произвольного тикера. */
 function MarketCardBody({ item }: { item: MarketOverview }) {
   const { t } = useI18n();
-  // Сигналы с дашборда автоматически попадают в журнал (без захода в карточку
-  // анализа). Дедупликация по bar_time — см. useAutoJournalSignals; обзор
-  // строится только по дневным закрытым барам ('D').
-  useAutoJournalSignals(item.signals, item.symbol, 'D');
   const isPositive = item.change_24h >= 0;
-  // Крипта: 'BTCUSDT' -> 'BTC'; акции: 'AAPL:STOCK' -> 'AAPL'.
   const baseAsset = item.symbol.endsWith(STOCK_SUFFIX)
     ? item.symbol.slice(0, -STOCK_SUFFIX.length)
     : item.symbol.replace('USDT', '');
-  const confirmedPatterns = item.patterns.filter(p => p.confirmed);
-  const volumeRatio = item.avgVolume > 0 ? item.volume / item.avgVolume : 1;
-  // В карточке показываем РАЗНОНАПРАВЛЕННЫЕ сценарии: раньше брался просто
-  // signals.slice(0, 2), а движок ранжирует список по статусу/качеству, и оба
-  // первых слота почти всегда оказывались однотипными бычьими разворотами
-  // («всегда long»). Берём самый свежий long и самый свежий short.
-  const cardSignals = (() => {
-    const firstLong = item.signals.find(s => s.direction === 'long');
-    const firstShort = item.signals.find(s => s.direction === 'short');
-    const both = [firstLong, firstShort].filter((s): s is NonNullable<typeof s> => Boolean(s));
-    // Порядок — как в исходном рейтинге движка (свежесть/статус/качество).
-    return both.length > 0 ? both : item.signals.slice(0, 2);
-  })();
-  const getTrendIcon = (trend: string) => {
-    if (trend === 'ВОСХОДЯЩИЙ') return <TrendingUp className="w-4 h-4 text-green-400" />;
-    if (trend === 'НИСХОДЯЩИЙ') return <TrendingDown className="w-4 h-4 text-red-400" />;
-    return <Activity className="w-4 h-4 text-yellow-400" />;
-  };
-  const getTrendColor = (trend: string) => {
-    if (trend === 'ВОСХОДЯЩИЙ') return 'text-green-400';
-    if (trend === 'НИСХОДЯЩИЙ') return 'text-red-400';
-    return 'text-yellow-400';
-  };
-  const getConsensusColor = (score: number) => {
-    if (score >= 4) return 'text-green-400 bg-green-500/10 border-green-500/20';
-    if (score >= 2) return 'text-yellow-400 bg-yellow-500/10 border-yellow-500/20';
-    return 'text-red-400 bg-red-500/10 border-red-500/20';
-  };
+  const confirmed = item.patterns.filter(p => p.confirmed);
+  const nearestResistance = [...item.resistance].sort((a, b) => a.level - b.level);
+  const nearestSupport = [...item.support].sort((a, b) => b.level - a.level);
   return (
     <>
-      {/* Заголовок: Контекст рынка */}
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="text-base sm:text-lg font-bold text-white group-hover:text-amber-400 transition-colors">
-          {baseAsset}
-        </h3>
-        {getTrendIcon(item.trend)}
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className="text-base font-bold text-white transition-colors group-hover:text-amber-400 sm:text-lg">{baseAsset}</h3>
+        <BookOpen className="h-5 w-5 text-gray-500" />
       </div>
-
-      {/* Цена и изменение */}
       <div className="mb-3">
-        <div className="text-xl sm:text-2xl font-bold text-white break-all">
-          ${formatPrice(item.price)}
-        </div>
-        <div className={`flex items-center gap-1 text-sm font-medium ${
-          isPositive ? 'text-green-400' : 'text-red-400'
-        }`}>
-          {isPositive ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+        <div className="break-all text-xl font-bold text-white sm:text-2xl">${formatPrice(item.price)}</div>
+        <div className={`flex items-center gap-1 text-sm font-medium ${isPositive ? 'text-green-400' : 'text-red-400'}`}>
+          {isPositive ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />}
           {isPositive ? '+' : ''}{item.change_24h.toFixed(2)}%
         </div>
       </div>
-
-      {/* Режим рынка */}
-      <div className="mb-3 p-2 rounded-lg bg-gray-800/30">
-        <div className="text-xs text-gray-400 mb-1">{t('Режим рынка')}</div>
-        <div className={`text-sm font-medium ${getTrendColor(item.regime)}`}>
-          {t(item.regime)}
+      <div className="mb-3 space-y-2">
+        <div className="flex items-center justify-between text-sm">
+          <span className="flex items-center gap-1 text-gray-400"><Target className="h-3 w-3" /> {t('Подтверждённые модели')}</span>
+          <span className="text-white">{confirmed.length}</span>
+        </div>
+        <div className="flex items-center justify-between text-sm">
+          <span className="flex items-center gap-1 text-gray-400"><Shield className="h-3 w-3" /> {t('Книжные зоны')}</span>
+          <span className="text-xs"><span className="text-green-400">{item.support.length}</span><span className="text-gray-600"> / </span><span className="text-red-400">{item.resistance.length}</span></span>
+        </div>
+        <div className="flex items-center justify-between text-sm">
+          <span className="text-gray-400">{t('Объём последней свечи')}</span>
+          <span className="font-mono text-xs text-gray-300">{formatVolume(item.volume)}</span>
         </div>
       </div>
-
-      {/* Consensus Score */}
-      <div className={`mb-3 p-2 rounded-lg border ${getConsensusColor(item.consensus.score)}`}>
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-xs text-gray-400">Consensus</div>
-            <div className="text-lg font-bold">
-              {item.consensus.score.toFixed(1)}/5
+      {(item.patterns.length > 0 || nearestSupport[0] || nearestResistance[0]) ? (
+        <div className="space-y-2 border-t border-gray-800/50 pt-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] uppercase tracking-wide text-gray-500">{t('Книжные наблюдения')}</span>
+            <span className="text-[10px] text-gray-600">{t('компактная выдержка')}</span>
+          </div>
+          {item.patterns.slice(0, 2).map((p, i) => (
+            <div key={`${p.name}-${p.confirmedTime ?? i}-${i}`} className="flex items-center gap-1.5 text-xs text-gray-400">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${p.priceDirection === 'bullish' || (!p.priceDirection && p.type === 'bullish') ? 'bg-green-500' : p.priceDirection === 'bearish' || (!p.priceDirection && p.type === 'bearish') ? 'bg-red-500' : 'bg-gray-500'}`} />
+              <span className="truncate">{t(p.name)}</span>
+              {!p.confirmed && <span className="ml-auto shrink-0 text-amber-500">{t('ожидает')}</span>}
             </div>
-          </div>
-          <div className="text-right">
-            <div className="text-xs text-gray-400" title={t('Эвристическая широта согласия, не вероятность')}>{t('Широта согласия')}</div>
-            <div className="text-lg font-bold">
-              {item.consensus.confidence.toFixed(0)}/95
-            </div>
-          </div>
+          ))}
+          {nearestResistance[0] && <div className="text-xs text-gray-400">{t('Сопротивление')}: <span className="font-mono text-red-400">{formatPrice(nearestResistance[0].low)}–{formatPrice(nearestResistance[0].high)}</span></div>}
+          {nearestSupport[0] && <div className="text-xs text-gray-400">{t('Поддержка')}: <span className="font-mono text-green-400">{formatPrice(nearestSupport[0].low)}–{formatPrice(nearestSupport[0].high)}</span></div>}
         </div>
-      </div>
-
-      {/* Только подтверждённые паттерны (по Нисону) */}
-      {confirmedPatterns.length > 0 && (
-        <div className="mb-3">
-          <div className="text-xs text-gray-400 mb-2 flex items-center gap-1">
-            <Target className="w-3 h-3" />
-            {`${t('Подтверждённые паттерны')} (${confirmedPatterns.length})`}
-          </div>
-          <div className="space-y-1">
-            {confirmedPatterns.slice(0, 2).map((pattern, idx) => (
-              <div key={idx} className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-1">
-                  <span className={`font-medium ${
-                    pattern.type === 'bullish' ? 'text-green-400' :
-                    pattern.type === 'bearish' ? 'text-red-400' : 'text-gray-400'
-                  }`}>
-                    {pattern.type === 'bullish' ? '▲' : pattern.type === 'bearish' ? '▼' : '◆'} {t(pattern.name)}
-                  </span>
-                  <span className="text-green-400 text-[11px]">✓</span>
-                </div>
-                <span className="text-gray-400" title={t('Эвристический балл')}>{pattern.confidence}/100</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Сценарии */}
-      {item.signals && item.signals.length > 0 && (
-        <div className="mb-3">
-          <div className="text-xs text-gray-400 mb-2 flex items-center gap-1">
-            <BarChart2 className="w-3 h-3" />
-            {`${t('Сценарии')} (${item.signals.length})`}
-          </div>
-          <div className="space-y-1">
-            {cardSignals.map((signal, idx) => (
-              <div key={idx} className={`p-2 rounded text-xs ${
-                signal.direction === 'long' ? 'bg-green-500/5 border border-green-500/20' : 'bg-red-500/5 border border-red-500/20'
-              }`}>
-                <div className="flex items-center justify-between mb-1">
-                  <div className="flex items-center gap-1">
-                    {signal.direction === 'long' ? (
-                      <TrendingUp className="w-3 h-3 text-green-400" />
-                    ) : (
-                      <TrendingDown className="w-3 h-3 text-red-400" />
-                    )}
-                    <span className={`font-medium ${
-                      signal.direction === 'long' ? 'text-green-400' : 'text-red-400'
-                    }`}>
-                      {signal.direction === 'long' ? 'LONG' : 'SHORT'}
-                    </span>
-                  </div>
-                  <span className="text-green-400 text-[11px]">✓</span>
-                </div>
-                <div className="text-gray-400 text-[11px]">{t(signal.pattern)}</div>
-                <div className="flex items-center justify-between mt-1 text-[11px]">
-                  <span className="text-gray-400">R:R 1:{signal.rr.toFixed(2)}</span>
-                  <span className="text-gray-400" title={t('Эвристический балл')}>{(signal.quality * 100).toFixed(0)}/100</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Уровни S/R */}
-      <div className="mb-3">
-        <div className="text-xs text-gray-400 mb-2 flex items-center gap-1">
-          <Shield className="w-3 h-3" />
-          {t('Ключевые уровни')}
-        </div>
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          <div>
-            <div className="text-green-400 mb-1">{t('Поддержка')}</div>
-            {item.support.slice(0, 2).map((level, idx) => (
-              <div key={idx} className="font-mono text-gray-300">
-                ${formatPrice(level)}
-              </div>
-            ))}
-          </div>
-          <div>
-            <div className="text-red-400 mb-1">{t('Сопротивление')}</div>
-            {item.resistance.slice(0, 2).map((level, idx) => (
-              <div key={idx} className="font-mono text-gray-300">
-                ${formatPrice(level)}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Объём */}
-      <div className="pt-2 border-t border-gray-800/50">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-gray-400">{t('Объём')}</span>
-          <span className={`font-mono ${
-            volumeRatio > 1.5 ? 'text-green-400' :
-            volumeRatio < 0.5 ? 'text-red-400' : 'text-gray-300'
-          }`}>
-            {formatVolume(item.volume)}
-            {volumeRatio > 1.5 && ' ↑'}
-            {volumeRatio < 0.5 && ' ↓'}
-          </span>
-        </div>
-      </div>
+      ) : <div className="border-t border-gray-800/50 pt-3 text-xs text-gray-500">{t('На доступной истории книжные модели и уровни не обнаружены')}</div>}
     </>
   );
 }
-
 
 export default function Dashboard() {
   const { t, locale } = useI18n();
@@ -523,7 +382,7 @@ export default function Dashboard() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div>
             <div className="text-amber-400 font-semibold mb-1">{t('1. Контекст')}</div>
-            <div className="text-gray-400">{t('Сначала оцениваем тренд и режим рынка; разворотные модели требуют предшествующего движения.')}</div>
+            <div className="text-gray-400">{t('Сначала определяем предшествующее движение: одна и та же форма имеет разный смысл на вершине, в основании и без тренда.')}</div>
           </div>
           <div>
             <div className="text-amber-400 font-semibold mb-1">{t('2. Паттерны')}</div>
@@ -535,7 +394,7 @@ export default function Dashboard() {
           </div>
           <div>
             <div className="text-amber-400 font-semibold mb-1">{t('4. Правило множества')}</div>
-            <div className="text-gray-400">{t('Несколько независимых методов могут усиливать вывод; числовой Consensus — эвристика проекта.')}</div>
+            <div className="text-gray-400">{t('Совпадение нескольких свечных и других книжных технических признаков усиливает предупреждение без числового балла.')}</div>
           </div>
         </div>
       </div>

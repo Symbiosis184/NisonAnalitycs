@@ -12,9 +12,8 @@ export type { Lang };
 
 const STORAGE_KEY = 'kairi-lang';
 
-// --- Глобальный мост языка для модулей вне React (движки анализа: trend_detection,
-// pattern_engine, zone_voter, stats, wyckoff и т.д.). Их тексты генерируются по-русски
-// и переводятся на лету через TR() при lang === 'en'. ---
+// Глобальный мост языка для книжных модулей вне React: их русские названия
+// и пояснения переводятся на лету через TR() при lang === 'en'.
 let _curLang: Lang = (() => {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);

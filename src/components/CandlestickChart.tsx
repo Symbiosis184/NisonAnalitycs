@@ -1,18 +1,16 @@
 import { useEffect, useRef } from 'react';
 import { createChart, ColorType, CandlestickSeries, HistogramSeries, LineSeries, createSeriesMarkers } from 'lightweight-charts';
-import type { CandleDTO, PatternDTO, ZoneDTO, SignalDTO, GapDTO } from '../api/types';
+import type { CandleDTO, PatternDTO, GapDTO } from '../api/types';
 import { useI18n } from '../i18n';
 
 // Единые типы данных графика — из общего контракта src/api/types.ts
 type Candle = CandleDTO;
-type Zone = ZoneDTO;
 
 interface Pattern {
   name: string;
   type: PatternDTO['type'];
   candleIndex: number;
   confirmationIndex?: number | null;
-  confidence: number;
   confirmed: boolean;
   priceConfirmed?: boolean;
   priceDirection?: 'bullish' | 'bearish';
@@ -40,13 +38,7 @@ export interface LiveCandleProp {
 
 interface Props {
   candles: Candle[];
-  ema20?: number[];
-  ema50?: number[];
-  ema200?: number[];
   patterns?: Pattern[];
-  signals?: SignalDTO[];
-  support?: Zone[];
-  resistance?: Zone[];
   /** Гэпы Нисона (только акции): зоны-разрывы на графике */
   gaps?: GapDTO[];
   height?: number;
@@ -55,9 +47,6 @@ interface Props {
 
 export default function CandlestickChart({ 
   candles, 
-  ema20, 
-  ema50, 
-  ema200,
   patterns = [],
   gaps = [],
   height = 500,
@@ -200,9 +189,9 @@ export default function CandlestickChart({
     // Черточка тянется от бара i-1 до бара i (ровно на ширину разрыва) —
     // видно ТОЛЬКО место гэпа. Зелёная — гэп вверх, красная — вниз;
     // незаполненный — сплошная яркая + подпись «ГЭП X.X%», заполненный
-    // (закрыт по Нисону) — тусклая пунктирная без подписи. Не более 8
-    // последних гэпов (лимит детектора). Перерисовка — при панорамировании
-    // и зуме (subscribeVisibleLogicalRangeChange), очистка — при unmount.
+    // (заполнен по фактическому диапазону) — тусклая пунктирная без подписи.
+    // Перерисовка — при панорамировании и зуме
+    // (subscribeVisibleLogicalRangeChange), очистка — при unmount.
     const gapOverlays: HTMLDivElement[] = [];
     {
       const ts = chart.timeScale();
@@ -260,25 +249,20 @@ export default function CandlestickChart({
     const chartMarkers: any[] = [];
 
     // При наведении мыши (или касании на мобильных) рядом с маркером
-    // всплывает тёмная плашка с названием паттерна и эвристическим баллом.
+    // всплывает тёмная плашка только с книжными названиями моделей.
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
     if (patterns.length > 0) {
       // Стрелки обозначают только направленные модели после их книжного
       // завершения/подтверждения. Нейтральные дожи самостоятельной стрелки не
-      // получают. При равном эвристическом балле выше модель с объёмом или S/R.
+      // получают, если у них нет отдельного направленного предупреждения.
       const confirmedPatterns = patterns
         .filter(p => {
           const markerIndex = getMarkerCandleIndex(p);
           return p.confirmed && p.priceConfirmed === true && getPriceDirection(p) !== null
             && markerIndex >= 0 && markerIndex < candles.length;
         })
-        .sort(
-          (a, b) =>
-            b.confidence - a.confidence ||
-            Number(Boolean((b as any).hasVolume)) - Number(Boolean((a as any).hasVolume)) ||
-            Number(Boolean((b as any).atLevel)) - Number(Boolean((a as any).atLevel)),
-        );
+        .sort((a, b) => a.candleIndex - b.candleIndex || a.name.localeCompare(b.name));
 
       if (confirmedPatterns.length > 0) {
         const container = chartContainerRef.current!;
@@ -352,7 +336,7 @@ export default function CandlestickChart({
             const barTime = String(m.time);
             const names = confirmedPatterns
               .filter(p => String(Math.floor(candles[getMarkerCandleIndex(p)].time / 1000)) === barTime)
-              .map(p => `${p.name} · ${Math.round(Math.min(100, Math.max(0, p.confidence)))}/100`);
+              .map(p => p.name);
             const label = names.length > 1 ? t(`Паттерны Нисона: ${names.join(' | ')}`) : (names[0] ? t(names[0]) : '');
             const cx = chart.timeScale().timeToCoordinate(m.time as any) ?? x;
             const anchorPattern = byTime.get(barTime)?.pattern ?? confirmedPatterns[0];
@@ -361,7 +345,7 @@ export default function CandlestickChart({
                 ? candles[getMarkerCandleIndex(anchorPattern)].low
                 : candles[getMarkerCandleIndex(anchorPattern)].high,
             ) ?? y;
-            tipEl.innerHTML = `<b>${label}</b>`;
+            tipEl.textContent = label;
             tipEl.style.left = `${cx}px`;
             tipEl.style.top = getPriceDirection(anchorPattern) === 'bullish'
               ? `${cy + 36}px`
@@ -405,7 +389,7 @@ export default function CandlestickChart({
         chartRef.current = null;
       }
     };
-  }, [candles, ema20, ema50, ema200, patterns, gaps, height, t]);
+  }, [candles, patterns, gaps, height, t]);
 
   // ── Тихое live-обновление последнего бара (WebSocket) ─────────────────────
   // Не пересоздаём график: обновляем только OHLCV текущего незакрытого бара
