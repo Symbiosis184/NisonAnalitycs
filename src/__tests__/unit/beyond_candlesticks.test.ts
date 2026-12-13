@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   disparityIndex,
   kagi,
-  kagiLogicalLines,
-  kagiLongLineMidpoints,
   kagiMultiLevelBreaks,
   kagiPivots,
   renko,
@@ -254,31 +252,7 @@ describe('Kagi', () => {
     expect(kagiMultiLevelBreaks(out, 2)).toEqual([]);
   });
 
-  it('объединяет продления в одну линию и завершает её только следующим разворотом', () => {
-    const out = kagi(points([100, 103, 105, 102, 104]), { type: 'fixed', value: 2 });
-    const lines = kagiLogicalLines(out);
-    expect(lines.map(line => [line.startPrice, line.endPrice, line.completed])).toEqual([
-      [100, 105, true],
-      [105, 102, true],
-      [102, 104, false],
-    ]);
-  });
-
-  it('использует середину завершённой длинной линии как последующие S/R', () => {
-    const out = kagi(points([100, 105, 102, 104, 102, 107]), { type: 'fixed', value: 2 });
-    expect(kagiLongLineMidpoints(out, 4)).toEqual([
-      { formedAt: 1, availableAt: 2, price: 102.5, length: 5, direction: 'up', role: 'support' },
-    ]);
-    expect(kagiLongLineMidpoints(out, 3).map(level => [level.price, level.role])).toEqual([
-      [102.5, 'support'],
-      [103.5, 'resistance'],
-    ]);
-    // Текущая линия 102→107 ещё не завершена и не может заранее стать уровнем.
-    expect(kagiLongLineMidpoints(out, 0).some(level => level.price === 104.5)).toBe(false);
-  });
-
-  it('отклоняет некорректные число уровней и минимальную длину', () => {
+  it('отклоняет некорректное число уровней', () => {
     expect(() => kagiMultiLevelBreaks([], 0)).toThrow(RangeError);
-    expect(() => kagiLongLineMidpoints([], -1)).toThrow(RangeError);
   });
 });

@@ -4,7 +4,6 @@ import { parseMarket } from './market';
 
 const BASE_URL = 'https://api.bybit.com';
 
-import { getJournalToken } from '../utils/journalSync';
 
 // --- Серверный котировочный прокси (/api/quotes/*) ---------------------------
 
@@ -24,7 +23,9 @@ function getApiToken(): string {
     const t = (meta?.getAttribute('content') || '').trim();
     if (t) return t;
   } catch { /* нет DOM */ }
-  return getJournalToken();
+  try {
+    return (document.querySelector('meta[name="kairi-journal-token"]')?.getAttribute('content') || '').trim();
+  } catch { return ''; }
 }
 
 function unwrapProxy(body: any): any {

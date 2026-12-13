@@ -1,63 +1,49 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Candle } from './candle';
-import { splitLiveBar, lastClosedOnly } from './live_bar';
-import { getTrendContext } from './trend_detection';
-import { detectRegime } from './regime';
+import { lastClosedOnly, splitLiveBar } from './live_bar';
+import { scanPatternCandidates } from './pattern_scanner';
+import { BookZones } from './zone_voter';
 
-const c = (time: number, high: number, low: number): Candle =>
-  new Candle({ time, open: (high + low) / 2, high, low, close: (high + low) / 2, volume: 10 });
+const c = (time: number, open: number, high: number, low: number, close: number): Candle =>
+  new Candle({ time, open, high, low, close, volume: 10 });
 
-/**
- * Нисходящая лестница LH/LL с «мерцающим» последним незакрытым баром.
- * Закрытые бары образуют строгую медвежью структуру; живой бар — единственный
- * переменный. При liveLow=57 он не мешает подтверждению свинг-лоу предпоследнего
- * закрытого бара, при liveLow=30 — перебивает его (окно подтверждения ±3 достает
- * до хвоста), и структура на СЫРЫХ данных менялась бы между тикками.
- */
-function descendingSeries(liveLow: number): Candle[] {
-  const out: Candle[] = [];
-  let t = 0;
-  for (let i = 0; i < 30; i++) {
-    const h = 130 - i * 2; // строго убывающие highs: 130..72
-    out.push(c(t++, h, h - 4)); // строго убывающие lows: 126..68
-  }
-  out.push(c(t, 60, liveLow)); // живой незакрытый бар
-  return out;
-}
-
-describe('splitLiveBar', () => {
-  it('отбрасывает ровно один хвостовой бар и возвращает его close как livePrice', () => {
-    const arr = [c(0, 2, 0), c(1, 4, 2), c(2, 6, 4)];
-    const { closed, livePrice } = splitLiveBar(arr);
-    expect(closed.map((x) => x.time)).toEqual([0, 1]);
+describe('закрытая история', () => {
+  it('splitLiveBar отбрасывает ровно один хвостовой бар и возвращает его цену', () => {
+    const bars = [c(0, 1, 2, 0, 1), c(1, 2, 4, 2, 3), c(2, 4, 6, 4, 5)];
+    const { closed, livePrice } = splitLiveBar(bars);
+    expect(closed.map(bar => bar.time)).toEqual([0, 1]);
     expect(livePrice).toBe(5);
-  });
-  it('на истории <2 не падает', () => {
-    const one = [c(0, 6, 4)];
-    expect(splitLiveBar(one).closed).toHaveLength(1);
     expect(splitLiveBar([]).livePrice).toBe(0);
+    expect(splitLiveBar([bars[0]]).closed).toHaveLength(1);
   });
-});
 
-describe('структурный анализ по закрытым барам инвариантен к живому бару', () => {
-  it('getTrendContext одинаков при разных low живого бара (расчёт по закрытым)', () => {
-    const a = getTrendContext(lastClosedOnly(descendingSeries(57)));
-    const b = getTrendContext(lastClosedOnly(descendingSeries(30)));
-    expect(a).toBe(b);
-    expect(a).toBe('НИСХОДЯЩИЙ');
+  it('lastClosedOnly делает модели и зоны независимыми от живого бара', () => {
+    const closed = [
+      c(0, 12, 13, 10, 11),
+      c(1, 11, 12, 8, 9),
+      c(2, 9, 10, 7, 8),
+      c(3, 8, 9, 6, 8),
+    ];
+    const variants = [1, 5, 20, 100].map((liveLow, index) => {
+      const raw = [...closed, c(4, 8, 9 + index, liveLow, 8)];
+      const onlyClosed = lastClosedOnly(raw);
+      return {
+        patterns: scanPatternCandidates(onlyClosed, { context: { market: 'crypto' } }),
+        zones: BookZones.collect(onlyClosed, 'crypto'),
+      };
+    });
+    for (const variant of variants) expect(variant).toEqual(variants[0]);
   });
-  it('detectRegime одинаков при разных low живого бара', () => {
-    const r1 = detectRegime(lastClosedOnly(descendingSeries(57))).regime;
-    const r2 = detectRegime(lastClosedOnly(descendingSeries(30))).regime;
-    expect(r1).toBe(r2);
-  });
-  it('закрытая история стабильна при любом живом баре (защита от регрессии мерцания)', () => {
-    // Ключевое свойство фикса: любые variations незакрытого хвостового бара
-    // (low выше или ниже подтверждённого свинга) НЕ должны влиять на режим.
-    const variants = [10, 30, 57, 59, 100].map((ll) =>
-      getTrendContext(lastClosedOnly(descendingSeries(ll))),
-    );
-    expect(new Set(variants).size).toBe(1);
-    expect(variants[0]).toBe('НИСХОДЯЩИЙ');
+
+  it('prefix-сканирование не изменяет уже завершённые кандидаты при добавлении будущих баров', () => {
+    const prefix = [
+      c(0, 100, 102, 99, 101), c(1, 101, 103, 100, 102), c(2, 102, 106, 101, 105),
+      c(3, 105, 106, 104, 105), c(4, 105, 105, 104, 104), c(5, 104, 103, 100, 101),
+    ];
+    const future = [c(6, 101, 102, 96, 97), c(7, 97, 98, 94, 95)];
+    const before = scanPatternCandidates(prefix, { context: { market: 'crypto' } });
+    const after = scanPatternCandidates([...prefix, ...future], { context: { market: 'crypto' } })
+      .filter(candidate => candidate.patternEndIdx < prefix.length);
+    expect(after).toEqual(before);
   });
 });

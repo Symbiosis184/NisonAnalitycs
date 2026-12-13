@@ -102,7 +102,7 @@ export default function PricingPage() {
         <CreditCard className="w-6 h-6 text-amber-400" /> {t('Тарифы')}
       </h2>
       <p className="text-sm text-gray-400 mb-6">
-        {t('Доступ к аналитике и журналу сигналов по подписке. Оплата в USDT (on-chain),\n        активация после подтверждения платежа.')}
+        {t('Доступ к книжному свечному анализу по подписке. Оплата в USDT (on-chain),\n        активация после подтверждения платежа.')}
         {trialDays > 0 && !userId && ` ${t('Первый доступ')} — ${trialDays} ${t('дней бесплатно')}.`}
       </p>
 
@@ -210,8 +210,8 @@ export default function PricingPage() {
               </p>
               <ul className="text-xs text-gray-400 space-y-2 mb-6 flex-1">
                 <li className="flex gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" /> {t('Все паттерны Нисона и рыночный контекст')}</li>
-                <li className="flex gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" /> {t('Журнал сигналов и бэктест')}</li>
-                <li className="flex gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" /> {t('Синхронизация между устройствами')}</li>
+                <li className="flex gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" /> {t('Книжные зоны поддержки и сопротивления')}</li>
+                <li className="flex gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" /> {t('Независимый анализ таймфреймов и техники из книги «За гранью японских свечей»')}</li>
               </ul>
               <button
                 onClick={() => onBuy(p.id)}

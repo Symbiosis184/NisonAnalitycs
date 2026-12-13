@@ -156,7 +156,7 @@ export function renko(points: ClosePoint[], brickSize: number): RenkoBrick[] {
     for (let j = 0; j < count; j++) {
       const open = start + step * j;
       bricks.push({
-        // P2-3 (ЗГ, раздел Renko): кирпич относится к бару point.time — именно его
+        // ЗГ, раздел Renko: кирпич относится к бару point.time — именно его
         // закрытие его построило. Нулевая длительность (startTime === endTime) не
         // допускается даже когда время бара совпадает с якорем стартового закрытия.
         startTime: Math.min(anchorTime, point.time),
@@ -362,78 +362,3 @@ export function kagiMultiLevelBreaks(
   return events;
 }
 
-export interface KagiLogicalLine {
-  startTime: number;
-  endTime: number;
-  startPrice: number;
-  endPrice: number;
-  direction: ChartDirection;
-  /** Линия завершена только после появления следующего разворотного отрезка. */
-  completed: boolean;
-  /** Закрытие следующего разворота: не раньше этого момента линия завершена. */
-  availableAt: number | null;
-}
-
-/** Объединяет продления и части разной толщины в одну вертикальную линию Kagi. */
-export function kagiLogicalLines(segments: readonly KagiSegment[]): KagiLogicalLine[] {
-  const lines: KagiLogicalLine[] = [];
-  for (const segment of segments) {
-    const current = lines[lines.length - 1];
-    if (!current || segment.reversal) {
-      if (current) {
-        current.completed = true;
-        current.availableAt = segment.endTime;
-      }
-      lines.push({
-        startTime: segment.startTime,
-        endTime: segment.endTime,
-        startPrice: segment.startPrice,
-        endPrice: segment.endPrice,
-        direction: segment.direction,
-        completed: false,
-        availableAt: null,
-      });
-    } else {
-      current.endTime = segment.endTime;
-      current.endPrice = segment.endPrice;
-    }
-  }
-  return lines;
-}
-
-export interface KagiMidpointLevel {
-  /** Время экстремума, завершившего ценовой диапазон линии. */
-  formedAt: number;
-  /** Время следующего разворота, когда завершение линии стало известно. */
-  availableAt: number;
-  price: number;
-  length: number;
-  direction: ChartDirection;
-  role: 'support' | 'resistance';
-}
-
-/**
- * Середина завершённой длинной линии: после восходящей — потенциальная
- * поддержка, после нисходящей — потенциальное сопротивление. Нисон не задаёт
- * числовой критерий длины, поэтому minLength — явный параметр вызывающего кода.
- */
-export function kagiLongLineMidpoints(
-  segments: readonly KagiSegment[],
-  minLength: number,
-): KagiMidpointLevel[] {
-  if (!Number.isFinite(minLength) || minLength < 0) {
-    throw new RangeError('Минимальная длина линии Kagi не может быть отрицательной');
-  }
-  return kagiLogicalLines(segments).flatMap(line => {
-    const length = Math.abs(line.endPrice - line.startPrice);
-    if (!line.completed || line.availableAt === null || length < minLength) return [];
-    return [{
-      formedAt: line.endTime,
-      availableAt: line.availableAt,
-      price: (line.startPrice + line.endPrice) / 2,
-      length,
-      direction: line.direction,
-      role: line.direction === 'up' ? 'support' as const : 'resistance' as const,
-    }];
-  });
-}

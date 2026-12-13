@@ -4,7 +4,7 @@ import {
   type PatternContext,
   type PatternDetection,
 } from './pattern_engine';
-import { getPatternId, type PatternId } from './pattern_ids';
+import { getPatternId, isActiveBookPatternId, isReversalPatternName, type PatternId } from './pattern_ids';
 
 export type CandidateDirection = 'long' | 'short' | 'neutral';
 
@@ -16,8 +16,6 @@ export interface PatternCandidate {
   patternEndIdx: number;
   patternLow: number;
   patternHigh: number;
-  /** Контекстные наблюдения не превращаются в самостоятельную сделку. */
-  tradeable: boolean;
 }
 
 export interface PatternScanOptions {
@@ -26,15 +24,34 @@ export interface PatternScanOptions {
   toIndex?: number;
 }
 
-// ЯС допускает повторную проверку экстремума через несколько сессий.
-// Пять сессий — проектная граница поиска, а не число из книги.
-const TWEEZER_MAX_SESSION_GAP = 5;
+function isWeeklyOrMonthly(timeframe: string): boolean {
+  return /^(W|1W|M|1M|MO|1MO|2M|2MO|3M|3MO)$/i.test(timeframe.trim());
+}
+
+/**
+ * ЯС гл. 6: на W/M пинцет значим сам по себе; на младших ТФ особое значение
+ * получает после длительного тренда либо при подтверждении другой моделью.
+ * Геометрия модели и направленная стрелка — разные состояния.
+ */
+export function hasTweezerBookSignificance(
+  candidate: PatternCandidate,
+  candidates: readonly PatternCandidate[],
+  _candles: Candle[],
+  timeframe = 'D',
+): boolean {
+  if (isWeeklyOrMonthly(timeframe)) return true;
+
+  const id = getPatternId(candidate.name);
+  const corroborated = candidates.some(other =>
+    other !== candidate &&
+    other.patternEndIdx === candidate.patternEndIdx &&
+    other.direction === candidate.direction &&
+    getPatternId(other.name) !== id &&
+    isReversalPatternName(other.name));
+  return corroborated;
+}
 
 const CONTEXT_ONLY_IDS = new Set<PatternId>([
-  'VOL_SPIN_ACCUMULATION', 'VOL_SPIN_DISTRIBUTION',
-  'LEVEL_TEST_BULL', 'LEVEL_TEST_BEAR',
-  'TREND_PULLBACK_WHITE', 'TREND_PULLBACK_BLACK',
-  'CONSOLIDATION_BREAKOUT_BULL', 'CONSOLIDATION_BREAKOUT_BEAR',
   'ADVANCE_BLOCK', 'STALLED', 'TRI_STAR_TOP', 'TRI_STAR_BOTTOM',
   'RECORD_SESSION_HIGHS', 'RECORD_SESSION_LOWS',
 ]);
@@ -42,7 +59,7 @@ const CONTEXT_ONLY_IDS = new Set<PatternId>([
 /** Тип модели по стабильному ID, а не по случайным совпадениям подстрок. */
 export function patternDirection(name: string): CandidateDirection {
   const id = getPatternId(name);
-  if (!id) return 'neutral';
+  if (!id || !isActiveBookPatternId(id)) return 'neutral';
   if (CONTEXT_ONLY_IDS.has(id) || [
     'DOJI', 'DRAGONFLY_DOJI', 'GRAVESTONE_DOJI', 'LONG_LEGGED_DOJI',
     'RICKSHAW_MAN', 'HIGH_WAVE',
@@ -51,7 +68,7 @@ export function patternDirection(name: string): CandidateDirection {
   const bearish = new Set<PatternId>([
     'HANGING_MAN', 'SHOOTING_STAR', 'BEARISH_ENGULFING', 'DARK_CLOUD_COVER',
     'EVENING_STAR', 'EVENING_DOJI_STAR', 'DOJI_STAR_TOP', 'ABANDONED_BABY_TOP',
-    'THREE_BUDDHA_TOP', 'GAPPING_DOJI_DOWN', 'COLLAPSING_DOJI_STAR',
+    'THREE_BUDDHA_TOP', 'GAPPING_DOJI_UP', 'COLLAPSING_DOJI_STAR',
     'TWO_BLACK_GAPPING', 'THREE_WINDOWS_UP', 'DUMPLING_TOP',
     'THREE_BLACK_CROWS', 'THREE_IDENTICAL_CROWS', 'TWO_CROWS', 'THREE_MOUNTAINS',
     'TOWER_TOP', 'BEAR_HARAMI', 'BEAR_HARAMI_CROSS', 'TWEEZER_TOP',
@@ -65,7 +82,7 @@ export function patternDirection(name: string): CandidateDirection {
 
 /**
  * Единый чистый сканер формаций. Он только распознаёт модели и их фактические
- * границы: подтверждение, вход и риск рассчитываются отдельными слоями.
+ * границы: книжное ценовое подтверждение рассчитывается отдельным слоем.
  * Все двухсвечные проверки получают историю ДО первой свечи формации.
  */
 export function scanPatternCandidates(
@@ -87,15 +104,11 @@ export function scanPatternCandidates(
       PatternDetector.isInvertedHammer(candle, prior, context),
       PatternDetector.isHangingMan(candle, prior, context),
       PatternDetector.isShootingStar(candle, prior, context),
-      PatternDetector.classifyDoji(candle),
+      PatternDetector.classifyDoji(candle, prior),
       PatternDetector.isHighWave(candle, prior),
       PatternDetector.isSpring(closed),
       PatternDetector.isUpthrust(closed),
-      PatternDetector.isVolSpin(candle, closed),
-      PatternDetector.isLevelTest(closed, context),
-      PatternDetector.isTrendPullbackCandle(closed),
       PatternDetector.isKeyReversal(closed),
-      PatternDetector.isConsolidationBreakout(closed),
       PatternDetector.isRecordSessions(closed),
     ];
 
@@ -124,7 +137,7 @@ export function scanPatternCandidates(
 
       // Пинцет может формироваться не только на соседних сессиях. Промежуточные
       // свечи участвуют и в проверке непробитого уровня, и в фактических границах.
-      for (let lag = 2; lag <= TWEEZER_MAX_SESSION_GAP && lag <= i; lag++) {
+      for (let lag = 2; lag <= i; lag++) {
         const firstIndex = i - lag;
         const first = candles[firstIndex];
         const priorToFirst = candles.slice(0, firstIndex);
@@ -152,16 +165,17 @@ export function scanPatternCandidates(
         PatternDetector.isTwoBlackGapping(closed, context),
         PatternDetector.isCollapsingDojiStar(closed, context),
         PatternDetector.isThreeWindows(closed, context),
-        PatternDetector.isDumplingTop(closed, context),
-        PatternDetector.isFryPanBottom(closed, context),
         PatternDetector.isGappingSideBySide(closed, context),
         PatternDetector.isTowerTop(closed),
         PatternDetector.isTowerBottom(closed),
-        PatternDetector.isThreeMountains(closed, context),
-        PatternDetector.isThreeRivers(closed),
       );
     }
-    if (i >= 3) checks.push(PatternDetector.isMatHold(closed, context));
+    if (i >= 3) {
+      checks.push(
+        PatternDetector.isMatHold(closed, context),
+        PatternDetector.isDoubleThrusting(closed, context),
+      );
+    }
     // Минимальная книжная формация: импульс + две малые + подтверждение.
     if (i >= 3) {
       checks.push(
@@ -172,7 +186,9 @@ export function scanPatternCandidates(
     if (i >= 5) checks.push(PatternDetector.isGappingPlay(closed, context));
 
     for (const check of checks) {
-      if (!check.found) continue;
+      if (!check.found || !Number.isInteger(check.formationSize) || (check.formationSize ?? 0) < 1) continue;
+      const id = getPatternId(check.name);
+      if (!id || !isActiveBookPatternId(id)) continue;
       const bounds = PatternDetector.getFormationBounds(
         check.name,
         candles,
@@ -180,7 +196,6 @@ export function scanPatternCandidates(
         check.formationSize,
       );
       const direction = patternDirection(check.name);
-      const id = getPatternId(check.name);
       found.push({
         name: check.name,
         direction,
@@ -189,23 +204,12 @@ export function scanPatternCandidates(
         patternEndIdx: bounds.patternEndIdx,
         patternLow: bounds.patternLow,
         patternHigh: bounds.patternHigh,
-        tradeable: direction !== 'neutral' && id !== null && !CONTEXT_ONLY_IDS.has(id),
       });
     }
   }
 
-  const completedStarStarts = new Set(
-    found
-      .filter(candidate => ['MORNING_STAR', 'EVENING_STAR', 'MORNING_DOJI_STAR', 'EVENING_DOJI_STAR']
-        .includes(getPatternId(candidate.name) ?? ''))
-      .map(candidate => candidate.patternStartIdx),
-  );
   const unique = new Map<string, PatternCandidate>();
   for (const candidate of found) {
-    const id = getPatternId(candidate.name);
-    if ((id === 'DOJI_STAR_TOP' || id === 'DOJI_STAR_BOTTOM') && completedStarStarts.has(candidate.patternStartIdx)) {
-      continue; // Полноценная утренняя/вечерняя звезда заменяет незавершённый дубль.
-    }
     const key = `${candidate.name}|${candidate.patternEndIdx}`;
     // Для пинцетов приоритет у ближайшей пары; дальние дубли не перезаписывают её.
     if (!unique.has(key)) unique.set(key, candidate);

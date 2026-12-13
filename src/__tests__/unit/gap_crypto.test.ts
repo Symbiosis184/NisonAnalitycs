@@ -45,13 +45,13 @@ const cryptoSideBySideUp = [
   ...risingHistory,
   c(100, 105, 99.5, 104.5),
   c(104.5, 110, 104, 109.5),
-  c(109.5, 115, 109, 114.5),
+  c(104.5, 110.2, 104.2, 109.7),
 ];
 const cryptoSideBySideDown = [
   ...decliningHistory,
   c(110, 110.5, 104, 104.5),
   c(103, 106, 102.5, 104),
-  c(104, 107, 103.5, 105),
+  c(103, 106.2, 102.7, 104.2),
 ];
 const cryptoTasukiUp = [
   ...risingHistory,
@@ -68,14 +68,14 @@ const cryptoTasukiDown = [
 const cryptoBabyBottom = [
   ...decliningHistory,
   c(110, 110.5, 105, 105.2),
-  c(104, 106, 103, 104.05),
-  c(104.05, 110, 103.8, 109.5),
+  c(104, 106, 103, 104),
+  c(104, 110, 103.8, 109.5),
 ];
 const cryptoBabyTop = [
   ...risingHistory,
   c(100, 106, 99.5, 105.8),
-  c(106, 108, 104, 106.05),
-  c(106.05, 106.2, 100, 100.5),
+  c(106, 108, 104, 106),
+  c(106, 106.2, 100, 100.5),
 ];
 const cryptoGapPlayUp = [
   ...risingHistory,
@@ -96,8 +96,8 @@ const cryptoGapPlayDown = [
 const cryptoTwoCrows = [
   ...risingHistory,
   c(100, 106, 99, 105.5),
-  c(105.5, 106, 102, 103),
-  c(103, 103.5, 102.5, 102.9),
+  c(105.5, 106, 104.8, 105.3),
+  c(105.4, 105.6, 102.8, 103),
 ];
 
 describe('Книжные гэповые модели на акциях', () => {
@@ -113,23 +113,23 @@ describe('Непрерывные аналоги всех ранее stock-only �
   it('смежные белые свечи работают в обоих направлениях без разрыва диапазонов', () => {
     expect(PatternDetector.isGappingSideBySide(cryptoSideBySideUp).found).toBe(true);
     expect(PatternDetector.isGappingSideBySide(cryptoSideBySideUp, CRYPTO).name)
-      .toBe('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ');
+      .toBe('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
     expect(PatternDetector.isGappingSideBySide(cryptoSideBySideDown, CRYPTO).name)
-      .toBe('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ)');
+      .toBe('ГЭП СМЕЖНЫХ БЕЛЫХ СВЕЧЕЙ (ВНИЗ) (НЕПРЕРЫВНЫЙ АНАЛОГ)');
   });
 
   it('тасуки работают как откат внутри продолжения без окна', () => {
     expect(PatternDetector.isTasuki(cryptoTasukiUp, CRYPTO).name)
-      .toBe('ТАСУКИ ВОСХОДЯЩЕГО ГЭПА');
+      .toBe('ТАСУКИ ВОСХОДЯЩЕГО ГЭПА (НЕПРЕРЫВНЫЙ АНАЛОГ)');
     expect(PatternDetector.isTasuki(cryptoTasukiDown, CRYPTO).name)
-      .toBe('ТАСУКИ НИСХОДЯЩЕГО ГЭПА');
+      .toBe('ТАСУКИ НИСХОДЯЩЕГО ГЭПА (НЕПРЕРЫВНЫЙ АНАЛОГ)');
   });
 
   it('покинутый младенец требует экстремум дожи и перекрытие её диапазона', () => {
     expect(PatternDetector.isAbandonedBaby(cryptoBabyBottom, CRYPTO).name)
-      .toBe('ПОКИНУТЫЙ МЛАДЕНЕЦ (НИЗ)');
+      .toBe('ПОКИНУТЫЙ МЛАДЕНЕЦ (НИЗ) (НЕПРЕРЫВНЫЙ АНАЛОГ)');
     expect(PatternDetector.isAbandonedBaby(cryptoBabyTop, CRYPTO).name)
-      .toBe('ПОКИНУТЫЙ МЛАДЕНЕЦ (ВЕРХ)');
+      .toBe('ПОКИНУТЫЙ МЛАДЕНЕЦ (ВЕРХ) (НЕПРЕРЫВНЫЙ АНАЛОГ)');
     const withoutNewLow = [
       ...decliningHistory,
       cryptoBabyBottom[cryptoBabyBottom.length - 3],
@@ -142,28 +142,28 @@ describe('Непрерывные аналоги всех ранее stock-only �
 
   it('гэп на экстремумах заменяется закрытием за консолидацией', () => {
     expect(PatternDetector.isGappingPlay(cryptoGapPlayUp, CRYPTO).name)
-      .toBe('ГЭП НА МАКСИМУМАХ');
+      .toBe('ГЭП НА МАКСИМУМАХ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
     expect(PatternDetector.isGappingPlay(cryptoGapPlayDown, CRYPTO).name)
-      .toBe('ГЭП НА МИНИМУМАХ');
+      .toBe('ГЭП НА МИНИМУМАХ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
     const inside = [...cryptoGapPlayUp.slice(0, -1), c(108.7, 110.2, 108.4, 109.5)];
     expect(PatternDetector.isGappingPlay(inside, CRYPTO).found).toBe(false);
   });
 
   it('две вороны допускают непрерывные открытия внутри предыдущих тел', () => {
     expect(PatternDetector.isTwoCrows(cryptoTwoCrows, CRYPTO).name)
-      .toBe('ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ');
+      .toBe('ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
   });
 
   it('контратака сохраняет встречный цвет и общее закрытие без гэпа', () => {
     const down = [c(112, 113, 110, 111), c(111, 111.5, 108, 108.5), c(108.5, 109, 105, 105.5), c(105.5, 106, 102, 102.5)];
     const bullish = PatternDetector.isCounterattack(
-      c(102.5, 103, 96, 96.5), c(96.5, 101, 95.5, 96.6), down, CRYPTO,
+      c(102.5, 103, 96, 96.5), c(93.5, 97, 93, 96.5), down, CRYPTO,
     );
     expect(bullish.name).toBe('КОНТРАТАКА (БЫЧЬЯ)');
 
     const up = [c(90, 91, 89, 90.5), c(90.5, 93, 90, 92.5), c(92.5, 95, 92, 94.5), c(94.5, 97, 94, 96.5)];
     const bearish = PatternDetector.isCounterattack(
-      c(96.5, 103, 96, 102.5), c(102.5, 103, 102, 102.4), up, CRYPTO,
+      c(96.5, 103, 96, 102.5), c(106.5, 107, 102, 102.5), up, CRYPTO,
     );
     expect(bearish.name).toBe('КОНТРАТАКА (МЕДВЕЖЬЯ)');
   });

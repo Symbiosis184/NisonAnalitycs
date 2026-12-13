@@ -1,138 +1,64 @@
-// B1 (follow-up к PR #40): семья шеи была недостижима из-за гейта
-// `c2.open >= c1.low`: поскольку low₁ ≤ close₁, а на круглосуточном рынке
-// open₂ ≈ close₁, условие «открытие белой ниже минимума чёрной» не выполнялось
-// никогда (проверено численно: 100 000 из 100 000 пар). Канон ЯС гл. 4 задаёт
-// привязки «ниже шеи / на шее / толчок» по ЦЕНЕ ЗАКРЫТИЯ и МИНИМУМУ предыдущего
-// дня; допуск открытия от close₁ — проектная эвристика для рынков без сессий.
 import { describe, it, expect } from 'vitest';
 import { Candle } from '../../utils/candle';
 import { PatternDetector } from '../../utils/pattern_engine';
 
-const cc = (o: number, h: number, l: number, cl: number): Candle =>
-  new Candle({ time: 0, open: o, high: h, low: l, close: cl, volume: 100 });
+const cc = (open: number, high: number, low: number, close: number): Candle =>
+  new Candle({ time: 0, open, high, low, close, volume: 100 });
 
-/** Нисходящий зигзаг (LH/LL) — генератор из nison_trend_filter.test.ts. */
-const zigDown = (n: number, start: number, step: number) => {
-  const a: Candle[] = [];
-  let cl = start;
-  for (let i = 0; i < n; i++) {
-    const phase = i % 6;
-    if (phase < 4) cl -= step; else cl += step * 0.7;
-    a.push(new Candle({ time: 1000 + i, open: cl, high: cl + 1, low: cl - 1, close: cl, volume: 100 }));
-  }
-  return a;
-};
+const history = (direction: 'up' | 'down', count = 30): Candle[] => Array.from({ length: count }, (_, i) => {
+  const close = direction === 'down' ? 150 - i : 100 + i;
+  const open = direction === 'down' ? close + 1 : close - 1;
+  return cc(open, Math.max(open, close) + 0.5, Math.min(open, close) - 0.5, close);
+});
 
-/** Восходящий зигзаг (HH/HL) — контекст роста блокирует медвежью семью шеи. */
-const zigUp = (n: number, start: number, step: number) => {
-  const a: Candle[] = [];
-  let cl = start;
-  for (let i = 0; i < n; i++) {
-    const phase = i % 6;
-    if (phase < 4) cl += step; else cl -= step * 0.7;
-    a.push(new Candle({ time: 1000 + i, open: cl, high: cl + 1, low: cl - 1, close: cl, volume: 100 }));
-  }
-  return a;
-};
+const declining = history('down');
+const rising = history('up');
+const lastDecline = declining[declining.length - 1].close;
+const lastRise = rising[rising.length - 1].close;
+const black = cc(lastDecline + 10, lastDecline + 10.5, lastDecline - 1, lastDecline);
 
-describe('B1: семья шеи достижима при open₂ == close₁ (гл. 4 ЯС)', () => {
-  // getSwingTrend требует >=2 подтверждённых экстремумов каждого типа → 30 баров.
-  const prevDecline = zigDown(30, 150, 0.8); // финальный close ≈ 136
-  const lastClose = prevDecline[prevDecline.length - 1].close;
-  // Длинная чёрная: тело 10 ≥ 0.6·диапазона; low = close₁ − 9.
-  const black = cc(lastClose + 10, lastClose + 10.5, lastClose + 1, lastClose);
-
-  it('НИЖЕ ШЕИ: open₂ == close₁, close₂ вблизи минимума чёрной', () => {
-    // tol = totalRange·0.05 = 0.575; close₂ = low₁ + 0.3 ∈ [low₁ ± tol];
-    // малое бычье тело 0.5 ≤ 0.5·body₁.
-    const white = cc(black.close, black.close + 0.4, black.low - 0.1, black.low + 0.3);
-    expect(white.open === black.close).toBe(true); // фикстура гейта: гэпа нет
-    const res = PatternDetector.isNeckFamily(black, white, prevDecline);
-    expect(res.found).toBe(true);
-    expect(res.name).toBe('НИЖЕ ШЕИ');
+describe('семья шеи по главе 4', () => {
+  it('НИЖЕ ШЕИ: малое белое закрытие находится в области минимума чёрной', () => {
+    const white = cc(black.low, black.low + 0.6, black.low - 0.2, black.low + 0.2);
+    expect(PatternDetector.isNeckFamily(black, white, declining).name).toBe('НИЖЕ ШЕИ');
   });
 
-  it('НА ШЕЕ: open₂ == close₁, close₂ чуть выше закрытия чёрной', () => {
-    // close₂ = close₁ + 0.3 ∈ [close₁ − tol, close₁ + 2·tol]; малое бычье тело.
-    const white = cc(black.close, black.close + 0.4, black.close - 0.1, black.close + 0.3);
-    const res = PatternDetector.isNeckFamily(black, white, prevDecline);
-    expect(res.found).toBe(true);
-    expect(res.name).toBe('НА ШЕЕ');
+  it('НА ШЕЕ: малое белое закрытие чуть выше закрытия чёрной', () => {
+    const white = cc(black.close - 0.2, black.close + 0.6, black.close - 0.4, black.close + 0.2);
+    expect(PatternDetector.isNeckFamily(black, white, declining).name).toBe('НА ШЕЕ');
   });
 
-  it('ТОЛЧОК: open₂ == close₁, close₂ внутри тела чёрной ниже середины', () => {
-    // По канону (ЯС гл. 4): «толчок» — белая свеча с ЗАКРЫТИЕМ ВНУТРИ тела
-    // предыдущей чёрной, но НИЖЕ её середины; тело белой при этом БОЛЬШОЕ
-    // (не менее половины тела чёрной) — это единственное книжное отличие
-    // толчка от «на шее», у которого тело малое. Фикстура: bodyMid₁ = close₁+5,
-    // close₂ = close₁ + 4 ∈ (close₁, bodyMid₁); тело 6 > 0.5·body₁ = 5 →
-    // smallWhite = false → ветка НА ШЕЕ не срабатывает, остаётся ТОЛЧОК.
-    const white = cc(black.close, black.close + 6.1, black.close - 0.1, black.close + 4);
-    const res = PatternDetector.isNeckFamily(black, white, prevDecline);
-    expect(res.found).toBe(true);
-    expect(res.name).toBe('ТОЛЧОК');
+  it('ТОЛЧОК: более длинная белая закрывается внутри чёрного тела ниже середины', () => {
+    const white = cc(black.close, black.close + 4.2, black.close - 0.1, black.close + 4);
+    expect(PatternDetector.isNeckFamily(black, white, declining).name).toBe('ТОЛЧОК');
   });
 
-  it('глоссарий А: close₂ «немного выше минимумов чёрной» (между low₁ и close₁) → НА ШЕЕ', () => {
-    // ЯС глоссарий А, «На шее»: «ценой закрытия немного выше минимумов черной
-    // свечи». Фикстура без нижней тени (low₁ = bodyBottom₁ = close₁ — типичный
-    // канонический случай): close₂ = low₁ + 2·tol лежит ВЫШЕ окна ветки
-    // «НИЖЕ ШЕИ» (±tol от минимума), но внутри расширенного окна «НА ШЕЕ» по
-    // решению владельца (принимаются оба книжных определения: гл. 4 — «чуть
-    // выше цены закрытия», глоссарий А — «немного выше минимумов»). Толчок при
-    // close₂ < close₁ невозможен по определению (закрытие внутри тела).
-    const tol = black.totalRange * 0.05;
+  it('при совпадающих low и close малое закрытие чуть выше относится к НА ШЕЕ', () => {
     const noWick = cc(black.open, black.high, black.close, black.close);
-    const white = cc(noWick.close, noWick.low + 2 * tol + 0.1, noWick.low - 0.1, noWick.low + 2 * tol);
-    expect(white.open === noWick.close).toBe(true);
-    const res = PatternDetector.isNeckFamily(noWick, white, prevDecline);
-    expect(res.found).toBe(true);
-    expect(res.name).toBe('НА ШЕЕ');
+    const white = cc(noWick.low, noWick.low + 0.6, noWick.low - 0.2, noWick.low + 0.2);
+    expect(PatternDetector.isNeckFamily(noWick, white, declining).name).toBe('НА ШЕЕ');
   });
 
-  it('глоссарий А + гэп вниз: close₂ между low₁ и close₁ при малом теле → НА ШЕЕ', () => {
-    // Чёрная свеча с гэпом вниз (close₁ < low₂ предыдущего дня не требуется —
-    // важен сам факт гэпа внутри тела): низ тела close₁ отделён от середины
-    // тела, и закрытие белой ЧУТЬ ВЫШЕ ЦЕНЫ ЗАКРЫТИЯ чёрной (гл. 4) должно
-    // давать «НА ШЕЕ», а не «ТОЛЧОК»: приоритет малого тела над зоной толчка
-    // обоснован тем, что единственный книжный признак толчка — БОЛЬШОЕ тело
-    // (не менее половины тела чёрной), у «на шее» — малое.
-    const gapBlack = cc(lastClose + 10, lastClose + 10.2, lastClose - 0.2, lastClose);
-    const w = cc(gapBlack.close, gapBlack.close + 0.6, gapBlack.close - 0.1, gapBlack.close + 0.5);
-    const res = PatternDetector.isNeckFamily(gapBlack, w, prevDecline);
-    expect(res.found).toBe(true);
-    expect(res.name).toBe('НА ШЕЕ');
+  it('открытие белой выше закрытия чёрной не образует семью шеи', () => {
+    const white = cc(black.close + 1, black.close + 5, black.close + 0.5, black.close + 4);
+    expect(PatternDetector.isNeckFamily(black, white, declining).found).toBe(false);
   });
 
-  it('open₂ выше close₁ более чем на допуск → found === false', () => {
-    // Открытие сильно ВЫШЕ закрытия чёрной (значительный гэп вверх) — вне канона
-    // семьи шеи (все три модели предполагают продолжение у уровней предыдущего дня).
-    const white = cc(black.close + 20, black.close + 21, black.close + 19, black.close + 20.5);
-    const res = PatternDetector.isNeckFamily(black, white, prevDecline);
-    expect(res.found).toBe(false);
+  it('та же геометрия толчка в период роста даёт книжный бычий вариант', () => {
+    const blackUp = cc(lastRise + 10, lastRise + 10.5, lastRise - 1, lastRise);
+    const white = cc(blackUp.close, blackUp.close + 4.2, blackUp.close - 0.1, blackUp.close + 4);
+    expect(PatternDetector.isNeckFamily(blackUp, white, rising).name).toBe('ТОЛЧОК (БЫЧИЙ)');
   });
 
-  it('та же геометрия толчка в период роста → бычий сигнал глоссария', () => {
-    const prevRally = zigUp(30, 100, 0.8);
-    const lc = prevRally[prevRally.length - 1].close;
-    const blackUp = cc(lc + 10, lc + 10.5, lc + 1, lc);
-    const white = cc(blackUp.close, blackUp.close + 6.1, blackUp.close - 0.1, blackUp.close + 4);
-    const result = PatternDetector.isNeckFamily(blackUp, white, prevRally);
-    expect(result.found).toBe(true);
-    expect(result.name).toBe('ТОЛЧОК (БЫЧИЙ)');
-  });
-
-  it('боковик → found === false', () => {
-    const flatish: Candle[] = [];
-    for (let i = 0; i < 30; i++) {
-      const up = i % 2 === 0;
-      const cl = 100 + (up ? 2 : -2);
-      const op = 100 + (up ? -2 : 2);
-      flatish.push(cc(op, Math.max(op, cl) + 0.5, Math.min(op, cl) - 0.5, cl));
-    }
-    const lc = flatish[flatish.length - 1].close;
-    const blackFlat = cc(lc + 10, lc + 10.5, lc + 1, lc);
-    const white = cc(blackFlat.close, blackFlat.close + 0.4, blackFlat.low - 0.1, blackFlat.low + 0.3);
-    expect(PatternDetector.isNeckFamily(blackFlat, white, flatish).found).toBe(false);
+  it('без существующего движения модель не распознаётся', () => {
+    const flat = Array.from({ length: 30 }, (_, i) => {
+      const close = i % 2 === 0 ? 102 : 100;
+      const open = i % 2 === 0 ? 100 : 102;
+      return cc(open, 102.5, 99.5, close);
+    });
+    const last = flat[flat.length - 1].close;
+    const flatBlack = cc(last + 10, last + 10.5, last - 1, last);
+    const white = cc(flatBlack.close, flatBlack.close + 4.2, flatBlack.close - 0.1, flatBlack.close + 4);
+    expect(PatternDetector.isNeckFamily(flatBlack, white, flat).found).toBe(false);
   });
 });

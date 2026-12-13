@@ -37,7 +37,7 @@ if (!(window as any).matchMedia) {
   (window as any).matchMedia = (q: string) => ({ matches: false, media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
 }
 import { detectGaps } from './utils/gaps';
-import type { CandleDTO, GapDTO, PatternDTO, SignalDTO } from './api/types';
+import type { CandleDTO, GapDTO, PatternDTO } from './api/types';
 
 const bar = (time: number, o: number, h: number, l: number, c: number): CandleDTO =>
   ({ time, open: o, high: h, low: l, close: c, volume: 10 });
@@ -159,7 +159,7 @@ describe('CandlestickChart принимает gaps', () => {
     const candles = [bar(0, 100, 101, 99, 100), bar(86400000, 103, 104, 102.5, 103)];
     calls.priceLines.length = 0; calls.markers.length = 0;
     const { container } = render(
-      <CandlestickChart candles={candles} patterns={[]} signals={[]} support={[]} resistance={[]} gaps={gaps} />,
+      <CandlestickChart candles={candles} patterns={[]} gaps={gaps} />,
     );
     await new Promise((r) => setTimeout(r, 0));
     // Ценовых линий-«полос» на весь график для гэпов больше нет
@@ -187,7 +187,7 @@ describe('CandlestickChart принимает gaps', () => {
     const candles = [bar(0, 100, 101, 99, 100), bar(86400000, 103, 104, 102.5, 103)];
     calls.priceLines.length = 0; calls.markers.length = 0;
     const { container } = render(
-      <CandlestickChart candles={candles} patterns={[]} signals={[]} support={[]} resistance={[]} gaps={gaps} />,
+      <CandlestickChart candles={candles} patterns={[]} gaps={gaps} />,
     );
     await new Promise((r) => setTimeout(r, 0));
     const els = Array.from(container.parentElement!.querySelectorAll('div')).filter(
@@ -202,7 +202,7 @@ describe('CandlestickChart принимает gaps', () => {
     const candles = [bar(0, 100, 101, 99, 100), bar(86400000, 101, 102, 100, 101)];
     calls.priceLines.length = 0; calls.markers.length = 0;
     const { container } = render(
-      <CandlestickChart candles={candles} patterns={[]} signals={[]} support={[]} resistance={[]} gaps={[]} />,
+      <CandlestickChart candles={candles} patterns={[]} gaps={[]} />,
     );
     await new Promise((r) => setTimeout(r, 0));
     expect(calls.markers.length).toBe(0);
@@ -210,26 +210,13 @@ describe('CandlestickChart принимает gaps', () => {
   });
 });
 
-describe('CandlestickChart отличает модели от фактических входов', () => {
-  const makeSignal = (confirmed: boolean): SignalDTO => ({
-    direction: 'long', pattern: 'МОЛОТ', entry_price: confirmed ? 106 : 103,
-    stop_loss: 95, target: 120, risk: 0.1, rr: 2, quality: 0.7,
-    timestamp: confirmed ? 172800000 : 86400000,
-    bar_time: confirmed ? 172800000 : 86400000,
-    confirmation_index: confirmed ? 2 : null,
-    entry_index: confirmed ? 2 : null,
-    entry_time: confirmed ? 172800000 : null,
-    entry_estimated: !confirmed, confirmed,
-    lifecycle_status: confirmed ? 'confirmed' : 'pending',
-    story: '',
-  });
-
+describe('CandlestickChart отображает только книжные предупреждения', () => {
   const pattern: PatternDTO = {
     name: 'БЫЧЬЕ ПОГЛОЩЕНИЕ', type: 'bullish', candleIndex: 1,
-    confidence: 72, confirmed: true, priceConfirmed: true, hasVolume: false, atLevel: false, story: '',
+    confirmed: true, priceConfirmed: true, story: '',
   };
 
-  it('рисует только подтверждённые ценой направленные модели, без входов и S/R', async () => {
+  it('рисует только подтверждённые ценой направленные модели', async () => {
     const candles = [
       bar(0, 100, 101, 99, 100),
       bar(86400000, 101, 105, 100, 104),
@@ -244,9 +231,6 @@ describe('CandlestickChart отличает модели от фактическ
           { ...pattern, name: 'ДОДЖИ', type: 'neutral', candleIndex: 2 },
           { ...pattern, name: 'БЫЧЬЕ ПОГЛОЩЕНИЕ', candleIndex: 2, priceConfirmed: false },
         ]}
-        signals={[makeSignal(false), makeSignal(true)]}
-        support={[{ level: 99, votes: 3, strong: true, reasons: ['swing'], touches: 3 }]}
-        resistance={[{ level: 107, votes: 4, strong: true, reasons: ['window'], touches: 2 }]}
         gaps={[]}
       />,
     );
@@ -279,9 +263,6 @@ describe('CandlestickChart отличает модели от фактическ
           priceConfirmed: true,
           priceDirection: 'bearish',
         }]}
-        signals={[]}
-        support={[]}
-        resistance={[]}
         gaps={[]}
       />,
     );
@@ -293,21 +274,17 @@ describe('CandlestickChart отличает модели от фактическ
     expect(calls.markers[0].color).toBe('#fb7185');
   });
 
-  it('вход на баре модели не создаёт отдельный маркер', async () => {
-    const candles = [
-      bar(0, 100, 101, 99, 100),
-      bar(86400000, 101, 105, 100, 104),
-      bar(172800000, 105, 107, 104, 106),
-    ];
+  it('несколько моделей на одном баре объединяются в одну стрелку', async () => {
+    const candles = [bar(0, 100, 101, 99, 100), bar(86400000, 101, 105, 100, 104)];
     calls.priceLines.length = 0; calls.markers.length = 0;
     render(
       <CandlestickChart
-        candles={candles} patterns={[{ ...pattern, candleIndex: 2 }]} signals={[makeSignal(true)]}
-        support={[]} resistance={[]} gaps={[]}
+        candles={candles}
+        patterns={[pattern, { ...pattern, name: 'ПИНЦЕТ (НИЗ)' }]}
+        gaps={[]}
       />,
     );
     await new Promise((r) => setTimeout(r, 0));
-
     expect(calls.markers).toHaveLength(1);
     expect(calls.markers[0].shape).toBe('arrowUp');
   });
