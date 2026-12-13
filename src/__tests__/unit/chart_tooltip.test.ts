@@ -47,4 +47,25 @@ describe('контракт книжных маркеров слоя A', () => {
       warning({ confirmationIndex: 99 }),
     ], candles)).toEqual([]);
   });
+
+  it('в reversal оставляет только книжные развороты, а all сохраняет все направленные модели', () => {
+    const patterns = [
+      warning({ name: 'БЫЧЬЕ ПОГЛОЩЕНИЕ', confirmationIndex: 4 }),
+      warning({ name: 'ВОСХОДЯЩИЕ ТРИ МЕТОДА', confirmationIndex: 5 }),
+      warning({ name: 'ДОДЖИ', type: 'neutral', confirmationIndex: 6 }),
+    ];
+
+    expect(buildBookWarningMarkers(patterns, candles, 0, 'reversal')).toEqual([{
+      time: Math.floor(candles[4].time / 1000),
+      candleIndex: 4,
+      direction: 'bullish',
+      names: ['БЫЧЬЕ ПОГЛОЩЕНИЕ'],
+      count: 1,
+    }]);
+    expect(buildBookWarningMarkers(patterns, candles, 0, 'all').flatMap(marker => marker.names)).toEqual([
+      'БЫЧЬЕ ПОГЛОЩЕНИЕ',
+      'ВОСХОДЯЩИЕ ТРИ МЕТОДА',
+      'ДОДЖИ',
+    ]);
+  });
 });

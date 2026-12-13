@@ -369,7 +369,27 @@ export const UI_STRINGS: Record<string, string> = {
   'групп предупреждений': "warning groups",
   'фактическая граница формации': "actual formation boundary",
   'формирований': "formations",
-  'это не ограничение генератора': "this is not a generator limit"
+  'это не ограничение генератора': "this is not a generator limit",
+  'Тип книжных предупреждений': "Book warning type",
+  'Только развороты': "Reversals only",
+  'Все направленные': "All directional",
+  'Режим «Только развороты» скрывает модели продолжения и нейтральные наблюдения только на графике. Их подтверждения и полная история остаются в журнале ниже.': "Reversals only hides continuation patterns and neutral observations from the chart. Their confirmations and complete history remain in the journal below.",
+  'Ближайшие книжные уровни': "Nearest book levels",
+  'от текущей цены': "from the current price",
+  'Нет зоны на цене или ниже': "No zone at or below the price",
+  'Нет зоны на цене или выше': "No zone at or above the price",
+  'цена внутри зоны': "price is inside the zone",
+  'ниже текущей цены': "below the current price",
+  'выше текущей цены': "above the current price",
+  'свинг': "swing",
+  'смена полярности': "polarity change",
+  'длинное тело': "long real body",
+  'окно': "window",
+  'доджи': "doji",
+  'свечная модель': "candlestick pattern",
+  'Последние подтверждения': "Latest confirmations",
+  'не торговые команды': "not trading commands",
+  'Подтверждённых моделей на доступной истории нет': "No confirmed patterns in the available history"
 };
 
 export function translateString(s: string, lang: Lang): string {

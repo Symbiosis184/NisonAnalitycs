@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import {
   buildBookWarningMarkers,
   type BookWarningPattern,
+  type WarningDisplayMode,
 } from '../utils/chart_markers';
 
 // Единые типы данных графика — из общего контракта src/api/types.ts
@@ -31,6 +32,8 @@ interface Props {
   live?: LiveCandleProp | null;
   /** Только видимая область предупреждений; полный журнал не изменяется. */
   markerFromIndex?: number;
+  /** Фильтр представления; не меняет сканер, классификацию или журнал. */
+  markerDisplayMode?: WarningDisplayMode;
 }
 
 export default function CandlestickChart({ 
@@ -40,6 +43,7 @@ export default function CandlestickChart({
   height = 500,
   live = null,
   markerFromIndex = 0,
+  markerDisplayMode = 'all',
 }: Props) {
   const { t } = useI18n();
   const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -241,7 +245,7 @@ export default function CandlestickChart({
     // всплывает тёмная плашка только с книжными названиями моделей.
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const warningMarkers = buildBookWarningMarkers(patterns, candles, markerFromIndex);
+    const warningMarkers = buildBookWarningMarkers(patterns, candles, markerFromIndex, markerDisplayMode);
     if (warningMarkers.length > 0) {
       const container = chartContainerRef.current!;
       const tipEl = document.createElement('div');
@@ -334,7 +338,7 @@ export default function CandlestickChart({
         chartRef.current = null;
       }
     };
-  }, [candles, patterns, gaps, height, t, markerFromIndex]);
+  }, [candles, patterns, gaps, height, t, markerFromIndex, markerDisplayMode]);
 
   // ── Тихое live-обновление последнего бара (WebSocket) ─────────────────────
   // Не пересоздаём график: обновляем только OHLCV текущего незакрытого бара

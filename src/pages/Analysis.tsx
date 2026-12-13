@@ -14,7 +14,7 @@ import { ZonesGrid } from '../components/analysis/ZonesSection';
 import { MultiTFZonesPanel } from '../components/analysis/MultiTFZonesPanel';
 import { BeyondCandlesticksPanel } from '../components/analysis/BeyondCandlesticksPanel';
 import { TradingDecisionPanel } from '../components/analysis/TradingDecisionPanel';
-import { buildBookWarningMarkers } from '../utils/chart_markers';
+import { buildBookWarningMarkers, type WarningDisplayMode } from '../utils/chart_markers';
 import { tfCanonical } from '../api/client';
 import { useAnalysisData } from '../hooks/useAnalysisData';
 
@@ -29,6 +29,7 @@ export function Analysis() {
   const showStockFeatures = isStock;
   const [timeframe, setTimeframe] = useState('D');
   const [showAllWarnings, setShowAllWarnings] = useState(false);
+  const [warningDisplayMode, setWarningDisplayMode] = useState<WarningDisplayMode>('reversal');
   const { report, loading, error, multiZones, loadAnalysis } = useAnalysisData(currentSymbol, timeframe);
 
   const timeframes = ['15', '30', '1H', '2H', '4H', 'D', 'W'];
@@ -40,9 +41,11 @@ export function Analysis() {
     gaps: report.gaps,
   } : null;
   const recentMarkerFromIndex = Math.max(0, (report?.candles.length ?? 1) - 1 - 40);
-  const allWarningMarkers = report && layerA ? buildBookWarningMarkers(layerA.patterns, report.candles) : [];
+  const allWarningMarkers = report && layerA
+    ? buildBookWarningMarkers(layerA.patterns, report.candles, 0, warningDisplayMode)
+    : [];
   const recentWarningMarkers = report && layerA
-    ? buildBookWarningMarkers(layerA.patterns, report.candles, recentMarkerFromIndex)
+    ? buildBookWarningMarkers(layerA.patterns, report.candles, recentMarkerFromIndex, warningDisplayMode)
     : [];
 
   if (loading) {
@@ -129,28 +132,48 @@ export function Analysis() {
           </div>
 
           <div className="mb-4">
-            <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mb-3 flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
               <div>
                 <span className="text-xs font-semibold tracking-wide text-sky-300">A · NISON CORE</span>
                 <p className="mt-1 text-xs text-gray-500">{t('Геометрия, контекст, подтверждения, уровни и окна. Не торговые команды.')}</p>
               </div>
-              <div className="flex flex-wrap gap-2" role="group" aria-label={t('Область отображения книжных предупреждений')}>
-                <button
-                  type="button"
-                  aria-pressed={!showAllWarnings}
-                  onClick={() => setShowAllWarnings(false)}
-                  className={`min-h-11 rounded-md border px-3 text-xs ${!showAllWarnings ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
-                >
-                  {t('Последние 40 баров')} ({recentWarningMarkers.length})
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={showAllWarnings}
-                  onClick={() => setShowAllWarnings(true)}
-                  className={`min-h-11 rounded-md border px-3 text-xs ${showAllWarnings ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
-                >
-                  {t('Вся история')} ({allWarningMarkers.length})
-                </button>
+              <div className="flex flex-col gap-2 sm:items-end">
+                <div className="flex flex-wrap gap-2" role="group" aria-label={t('Тип книжных предупреждений')}>
+                  <button
+                    type="button"
+                    aria-pressed={warningDisplayMode === 'reversal'}
+                    onClick={() => setWarningDisplayMode('reversal')}
+                    className={`min-h-11 rounded-md border px-3 text-xs ${warningDisplayMode === 'reversal' ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
+                  >
+                    {t('Только развороты')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={warningDisplayMode === 'all'}
+                    onClick={() => setWarningDisplayMode('all')}
+                    className={`min-h-11 rounded-md border px-3 text-xs ${warningDisplayMode === 'all' ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
+                  >
+                    {t('Все направленные')}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2" role="group" aria-label={t('Область отображения книжных предупреждений')}>
+                  <button
+                    type="button"
+                    aria-pressed={!showAllWarnings}
+                    onClick={() => setShowAllWarnings(false)}
+                    className={`min-h-11 rounded-md border px-3 text-xs ${!showAllWarnings ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
+                  >
+                    {t('Последние 40 баров')} ({recentWarningMarkers.length})
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={showAllWarnings}
+                    onClick={() => setShowAllWarnings(true)}
+                    className={`min-h-11 rounded-md border px-3 text-xs ${showAllWarnings ? 'border-sky-400/50 bg-sky-500/10 text-sky-200' : 'border-gray-700 text-gray-400 hover:text-white'}`}
+                  >
+                    {t('Вся история')} ({allWarningMarkers.length})
+                  </button>
+                </div>
               </div>
             </div>
             <CandlestickChart
@@ -158,9 +181,13 @@ export function Analysis() {
               patterns={layerA?.patterns ?? []}
               gaps={layerA?.gaps ?? []}
               markerFromIndex={showAllWarnings ? 0 : recentMarkerFromIndex}
+              markerDisplayMode={warningDisplayMode}
             />
             <p className="mt-2 text-xs text-gray-500">
               {t('На графике')}: {showAllWarnings ? allWarningMarkers.length : recentWarningMarkers.length} {t('групп предупреждений')}; {t('в журнале сохранены все')} {layerA?.patterns.length ?? 0} {t('формирований')}.
+            </p>
+            <p className="mt-1 text-xs text-gray-500">
+              {t('Режим «Только развороты» скрывает модели продолжения и нейтральные наблюдения только на графике. Их подтверждения и полная история остаются в журнале ниже.')}
             </p>
             {!showStockFeatures && (layerA?.gaps.length ?? 0) > 0 && (
               <p className="mt-2 text-[11px] text-amber-400/80">
