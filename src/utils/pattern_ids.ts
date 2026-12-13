@@ -1,5 +1,9 @@
 // Стабильные идентификаторы моделей. ID не переименовываются и не
 // переиспользуются: это сохраняет совместимость ранее выданных данных.
+import {
+  CONFIRMATION_REQUIRED_PATTERN_IDS,
+  requiresPriceConfirmationById,
+} from './confirmation_rules';
 
 export type PatternId =
   // гл. 3 ЯС: односвечные теневые
@@ -217,6 +221,7 @@ export const REVERSAL_PATTERN_IDS: readonly PatternId[] = [
   'DARK_CLOUD_COVER', 'PIERCING_PATTERN',
   'MORNING_STAR', 'EVENING_STAR', 'MORNING_DOJI_STAR', 'EVENING_DOJI_STAR',
   'DOJI_STAR_TOP', 'DOJI_STAR_BOTTOM', 'TRI_STAR_TOP', 'TRI_STAR_BOTTOM',
+  'GAPPING_DOJI_UP', 'GAPPING_DOJI_DOWN',
   'COLLAPSING_DOJI_STAR', 'DUMPLING_TOP', 'FRY_PAN_BOTTOM',
   'ABANDONED_BABY_BOTTOM', 'ABANDONED_BABY_TOP',
   'THREE_WHITE_SOLDIERS', 'THREE_BLACK_CROWS', 'THREE_IDENTICAL_CROWS',
@@ -229,7 +234,7 @@ export const REVERSAL_PATTERN_IDS: readonly PatternId[] = [
   'COUNTERATTACK_BULL', 'COUNTERATTACK_BEAR',
   'LAST_ENGULFING_BOTTOM', 'LAST_ENGULFING_TOP',
   'KEY_REVERSAL_BULL', 'KEY_REVERSAL_BEAR',
-  'SPRING', 'UPTHRUST', 'THRUSTING_BULL', 'DOUBLE_THRUSTING_BULL',
+  'SPRING', 'UPTHRUST',
 ];
 
 export function isReversalPatternName(patternName: string): boolean {
@@ -254,15 +259,10 @@ export function isDojiPatternName(patternName: string): boolean {
  * четвёртая сессия; ниже шеи/на шее/толчок — выход ниже минимума белой свечи.
  * ЗГ гл. 3: последнее поглощение — закрытие за close второй свечи модели.
  */
-export const CONFIRMATION_REQUIRED_IDS: readonly PatternId[] = [
-  'INVERTED_HAMMER', 'HANGING_MAN', 'TWO_CROWS', 'DOJI_STAR_TOP', 'DOJI_STAR_BOTTOM',
-  'GAPPING_DOJI_UP', 'GAPPING_DOJI_DOWN', 'THREE_WINDOWS_UP', 'THREE_WINDOWS_DOWN',
-  'THRUSTING', 'IN_NECK', 'ON_NECK', 'SIDE_BY_SIDE_GAP',
-  'LAST_ENGULFING_BOTTOM', 'LAST_ENGULFING_TOP',
-];
+export const CONFIRMATION_REQUIRED_IDS: readonly PatternId[] = CONFIRMATION_REQUIRED_PATTERN_IDS;
 
 export function requiresPriceConfirmation(patternName: string): boolean {
-  return matchesPatternId(patternName, CONFIRMATION_REQUIRED_IDS);
+  return requiresPriceConfirmationById(getPatternId(patternName));
 }
 
 /** Совместимость со старыми потребителями; ожидание не всегда ограничено одной свечой. */

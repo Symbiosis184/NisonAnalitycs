@@ -141,3 +141,54 @@ describe('Семейство шеи и закрытые бары', () => {
     )).toBe('confirmed');
   });
 });
+
+
+describe('Централизованная конфигурация и фактические индексы lifecycle', () => {
+  it('завершённая модель подтверждается собственным закрытым баром', () => {
+    const hammer = c(100, 100.5, 96, 100.2);
+    expect(resolveSignalLifecycle(
+      [hammer], 0, 'long', hammer.close, bounds, 1, 'МОЛОТ',
+    )).toEqual({
+      status: 'confirmed', formationIndex: 0, confirmationIndex: 0,
+      invalidationIndex: null, expirationIndex: null,
+    });
+  });
+
+  it('pending и invalidated сохраняют формирование и фактический бар отмены', () => {
+    const base = c(100, 103, 99, 100.2);
+    expect(resolveSignalLifecycle(
+      [base], 0, 'long', base.close, bounds, 1, 'ПЕРЕВЁРНУТЫЙ МОЛОТ',
+    )).toMatchObject({ status: 'pending', formationIndex: 0, confirmationIndex: null });
+    expect(resolveSignalLifecycle(
+      [base, c(99.8, 100, 99.2, 99.5)], 0, 'long', base.close, bounds, 2, 'ПЕРЕВЁРНУТЫЙ МОЛОТ',
+    )).toMatchObject({ status: 'invalidated', formationIndex: 0, invalidationIndex: 1 });
+  });
+
+  it('истечение звезды дожи хранит вторую свечу ожидания', () => {
+    const first = c(100, 111, 99, 110);
+    const star = c(112, 113, 111, 112);
+    const ambiguous1 = c(112, 112.5, 111.5, 112);
+    const ambiguous2 = c(112, 112.5, 111.5, 112);
+    expect(resolveSignalLifecycle(
+      [first, star, ambiguous1, ambiguous2], 1, 'short', star.close, bounds, 4, 'ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ',
+    )).toEqual({
+      status: 'expired', formationIndex: 1, confirmationIndex: null,
+      invalidationIndex: null, expirationIndex: 3,
+    });
+  });
+
+  it('первое терминальное событие не переписывается последующими барами', () => {
+    const bars = [
+      c(100, 111, 99, 110), c(112, 113, 111, 112),
+      c(112, 112.5, 103, 104), c(104, 120, 103, 119),
+    ];
+    expect(resolveSignalLifecycle(
+      bars, 1, 'short', 112, bounds, bars.length, 'ЗВЕЗДА ДОЖИ НА ВЕРШИНЕ',
+    )).toMatchObject({ status: 'confirmed', formationIndex: 1, confirmationIndex: 2 });
+  });
+
+  it('некорректный индекс формации не превращается в книжный сигнал', () => {
+    expect(() => resolveSignalLifecycle([c(100, 101, 99, 100.5)], -1, 'long', 100.5, bounds, 1, 'МОЛОТ'))
+      .toThrow(RangeError);
+  });
+});

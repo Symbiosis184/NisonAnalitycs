@@ -58,9 +58,9 @@ export function detectGaps(
   // O(n·m) (filter+some по «хвосту» для каждого гэпа). Идём с конца массива и
   // поддерживаем экстремумы low/high/close на суффиксе; первый гэп (самый
   // поздний) получает их напрямую, каждый следующий — от более раннего индекса.
-  // Семантика сохранена дословно: раньше бар открывающего гэпа исключался из
-  // проверки условием time > g.time (time гэп-бара == time g.time), поэтому
-  // сканирование начинается с j = _gapIndex - 1.
+  // Бар, открывший текущий гэп, исключается только из истории этого гэпа.
+  // Он остаётся последующим баром для всех более ранних окон и должен быть
+  // добавлен в их suffix-экстремумы при переходе к следующей итерации.
   let minLow = Infinity;
   let maxHigh = -Infinity;
   let minClose = Infinity;
@@ -68,15 +68,14 @@ export function detectGaps(
   let scanFrom = candles.length - 1;
   for (let gi = gaps.length - 1; gi >= 0; gi--) {
     const g = gaps[gi];
-    for (let j = scanFrom; j >= g._gapIndex; j--) {
-      if (j === g._gapIndex) continue; // bar открывшего гэпа не учитывается (как time > g.time)
+    for (let j = scanFrom; j > g._gapIndex; j--) {
       const c = candles[j];
       if (c.low < minLow) minLow = c.low;
       if (c.high > maxHigh) maxHigh = c.high;
       if (c.close < minClose) minClose = c.close;
       if (c.close > maxClose) maxClose = c.close;
     }
-    scanFrom = g._gapIndex - 1;
+    scanFrom = g._gapIndex;
     g.filled = g.direction === 'up' ? minLow <= g.bottom : maxHigh >= g.top;
     g.broken = g.direction === 'up' ? minClose < g.bottom : maxClose > g.top;
     g.unfilled = !g.filled;

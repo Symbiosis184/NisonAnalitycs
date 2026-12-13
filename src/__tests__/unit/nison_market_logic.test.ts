@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Candle } from '../../utils/candle';
 import { PatternDetector, type PatternContext } from '../../utils/pattern_engine';
-import { scanPatternCandidates } from '../../utils/pattern_scanner';
+import { patternDirection, scanPatternCandidates } from '../../utils/pattern_scanner';
 
 const STOCKS: PatternContext = { market: 'stocks' };
 const CRYPTO: PatternContext = { market: 'crypto' };
@@ -114,12 +114,14 @@ describe('Непрерывные аналоги скатившейся звез�
   it('три звезды зеркальны, а общая граница тела обозначена как криптоаналог', () => {
     const top = [...zig(24, 80, 2, true), c(110, 112, 109, 110), c(110, 111, 108, 110), c(110, 112, 109, 110)];
     expect(PatternDetector.isTriStar(top, STOCKS).found).toBe(false);
-    expect(PatternDetector.isTriStar(top, CRYPTO).name)
-      .toBe('ТРИ ЗВЕЗДЫ НА ВЕРШИНЕ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
+    const detectedTop = PatternDetector.isTriStar(top, CRYPTO);
+    expect(detectedTop.name).toBe('ТРИ ЗВЕЗДЫ НА ВЕРШИНЕ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
+    expect(patternDirection(detectedTop.name)).toBe('short');
 
     const bottom = [...zig(24, 200, 2, false), c(90, 92, 89, 90), c(90, 91, 88, 90), c(90, 92, 89, 90)];
-    expect(PatternDetector.isTriStar(bottom, CRYPTO).name)
-      .toBe('ТРИ ЗВЕЗДЫ В ОСНОВАНИИ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
+    const detectedBottom = PatternDetector.isTriStar(bottom, CRYPTO);
+    expect(detectedBottom.name).toBe('ТРИ ЗВЕЗДЫ В ОСНОВАНИИ (НЕПРЕРЫВНЫЙ АНАЛОГ)');
+    expect(patternDirection(detectedBottom.name)).toBe('long');
     const withoutStar = [...top.slice(0, -2), c(109, 111, 108, 109), top[top.length - 1]];
     expect(PatternDetector.isTriStar(withoutStar, CRYPTO).found).toBe(false);
   });
