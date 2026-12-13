@@ -2,6 +2,13 @@
 // API-слоем (api/client.ts) и UI (pages/*, components/*).
 // Поля соответствуют реальным источникам данных: PatternResult, Signal, Zone.
 
+import type { PatternId, PatternOrigin } from '../utils/pattern_ids';
+import type { SpecificationVerification } from '../utils/pattern_classification';
+import type { TradingScenario } from '../utils/signal_generator';
+import type { CostModel } from '../utils/costs';
+
+export type RuleOrigin = 'BOOK_RULE' | 'PROJECT_HEURISTIC' | 'EXPERIMENTAL';
+
 /** Свеча в сериализованном виде (то, что уходит в UI/чарт) */
 export interface CandleDTO {
   time: number;
@@ -18,14 +25,14 @@ export interface GapDTO {
   time: number;
   /** close предыдущего бара */
   prevClose: number;
-  /** open текущего бара */
+  /** Историческое поле совместимости: верхняя граница окна, равная top. */
   open: number;
   /** верхняя граница зоны гэпа */
   top: number;
   /** нижняя граница зоны гэпа */
   bottom: number;
   direction: 'up' | 'down';
-  /** размер гэпа в % от prevClose */
+  /** Ширина разрыва в процентах от его нижней границы bottom. */
   pct: number;
   /** true — последующий диапазон ещё не достиг дальней границы окна. */
   unfilled: boolean;
@@ -41,6 +48,11 @@ export type PatternDirection = 'bullish' | 'bearish' | 'neutral';
 /** Найденная свечная формация (из PatternDetector / detectPatterns) */
 export interface PatternDTO {
   name: string;
+  /** Стабильный ID и происхождение не меняют направление книжной модели. */
+  patternId?: PatternId;
+  origin?: PatternOrigin;
+  verification?: SpecificationVerification;
+  ruleOrigin?: RuleOrigin;
   type: PatternDirection;
   candleIndex: number;
   confirmed: boolean;
@@ -86,7 +98,37 @@ export interface MultiTFZonesDTO {
   resistance: ZoneDTO[];
 }
 
-/** Книжный отчёт: наблюдения и уровни, без торговых сценариев и оценочных баллов. */
+export interface NisonCoreLayerDTO {
+  layer: 'A';
+  patterns: PatternDTO[];
+  support: ZoneDTO[];
+  resistance: ZoneDTO[];
+  gaps: GapDTO[];
+}
+
+/** Дополнительный контекст; не изменяет книжные направления и lifecycle. */
+export interface MarketAnalysisLayerDTO {
+  layer: 'B';
+  sma10: number | null;
+  sma65: number | null;
+  lastClosedVolume: number | null;
+}
+
+/** Исследовательские решения; не являются книжными командами Нисона. */
+export interface TradingDecisionLayerDTO {
+  layer: 'C';
+  scenarios: TradingScenario[];
+  costs: CostModel;
+  entryAssumption: 'CONFIRMATION_CLOSE_RESEARCH';
+}
+
+export interface AnalysisLayersDTO {
+  A: NisonCoreLayerDTO;
+  B: MarketAnalysisLayerDTO;
+  C: TradingDecisionLayerDTO;
+}
+
+/** Верхнеуровневые поля сохранены для совместимости; layers разделяют A/B/C. */
 export interface AnalysisReport {
   symbol: string;
   timeframe: string;
@@ -101,6 +143,7 @@ export interface AnalysisReport {
   /** Книжные простые средние; null, если закрытой истории недостаточно. */
   sma10: number | null;
   sma65: number | null;
+  layers: AnalysisLayersDTO;
   generated: number;
 }
 

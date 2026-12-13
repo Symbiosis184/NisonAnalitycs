@@ -4,7 +4,8 @@ import {
   type PatternContext,
   type PatternDetection,
 } from './pattern_engine';
-import { getPatternId, isActiveBookPatternId, isReversalPatternName, type PatternId } from './pattern_ids';
+import { getPatternId, isActiveBookPatternId, isReversalPatternName } from './pattern_ids';
+import { getActivePatternDirection } from './pattern_classification';
 
 export type CandidateDirection = 'long' | 'short' | 'neutral';
 
@@ -51,33 +52,12 @@ export function hasTweezerBookSignificance(
   return corroborated;
 }
 
-const CONTEXT_ONLY_IDS = new Set<PatternId>([
-  'ADVANCE_BLOCK', 'STALLED', 'TRI_STAR_TOP', 'TRI_STAR_BOTTOM',
-  'RECORD_SESSION_HIGHS', 'RECORD_SESSION_LOWS',
-]);
-
-/** Тип модели по стабильному ID, а не по случайным совпадениям подстрок. */
-export function patternDirection(name: string): CandidateDirection {
-  const id = getPatternId(name);
-  if (!id || !isActiveBookPatternId(id)) return 'neutral';
-  if (CONTEXT_ONLY_IDS.has(id) || [
-    'DOJI', 'DRAGONFLY_DOJI', 'GRAVESTONE_DOJI', 'LONG_LEGGED_DOJI',
-    'RICKSHAW_MAN', 'HIGH_WAVE',
-  ].includes(id)) return 'neutral';
-
-  const bearish = new Set<PatternId>([
-    'HANGING_MAN', 'SHOOTING_STAR', 'BEARISH_ENGULFING', 'DARK_CLOUD_COVER',
-    'EVENING_STAR', 'EVENING_DOJI_STAR', 'DOJI_STAR_TOP', 'ABANDONED_BABY_TOP',
-    'THREE_BUDDHA_TOP', 'GAPPING_DOJI_UP', 'COLLAPSING_DOJI_STAR',
-    'TWO_BLACK_GAPPING', 'THREE_WINDOWS_UP', 'DUMPLING_TOP',
-    'THREE_BLACK_CROWS', 'THREE_IDENTICAL_CROWS', 'TWO_CROWS', 'THREE_MOUNTAINS',
-    'TOWER_TOP', 'BEAR_HARAMI', 'BEAR_HARAMI_CROSS', 'TWEEZER_TOP',
-    'BELT_HOLD_BEAR', 'COUNTERATTACK_BEAR', 'SEPARATING_LINE_BEAR',
-    'LAST_ENGULFING_TOP', 'KEY_REVERSAL_BEAR', 'FALL_THREE_METHODS',
-    'SIDE_BY_SIDE_GAP_DOWN', 'TASUKI_DOWN_GAP', 'GAPPING_PLAY_LOW', 'THRUSTING', 'IN_NECK', 'ON_NECK',
-    'UPTHRUST',
-  ]);
-  return bearish.has(id) ? 'short' : 'long';
+/**
+ * Направление приходит только из центрального реестра. Незарегистрированное
+ * имя не получает ни LONG, ни нейтральную классификацию по умолчанию.
+ */
+export function patternDirection(name: string): CandidateDirection | null {
+  return getActivePatternDirection(name);
 }
 
 /**
@@ -196,6 +176,7 @@ export function scanPatternCandidates(
         check.formationSize,
       );
       const direction = patternDirection(check.name);
+      if (direction === null) continue;
       found.push({
         name: check.name,
         direction,

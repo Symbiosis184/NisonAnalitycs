@@ -4,6 +4,7 @@ import {
   isLongBodyRelative,
   isSmallBodyRelative,
 } from './candle';
+import { assessTrendContext, hasRequiredTrendContext } from './trend_context';
 
 export type PatternMarket = 'crypto' | 'stocks';
 export interface PatternContext {
@@ -100,35 +101,8 @@ export class PatternDetector {
    * тренд, а чередование одинаковых экстремумов остаётся боковиком. Это
    * качественная формализация без MA, фиксированного окна и порога прибыли.
    */
-  private static recentDirection(prev: Candle[]): 'up' | 'down' | 'flat' {
-    if (prev.length < 2) return 'flat';
-    const legs: Array<{ direction: 1 | -1; start: number; end: number }> = [];
-    for (let i = 1; i < prev.length; i++) {
-      const difference = prev[i].close - prev[i - 1].close;
-      if (difference === 0) continue;
-      const direction = difference > 0 ? 1 : -1;
-      const last = legs[legs.length - 1];
-      if (last && last.direction === direction) last.end = prev[i].close;
-      else legs.push({ direction, start: prev[i - 1].close, end: prev[i].close });
-    }
-    if (legs.length === 0) return 'flat';
-
-    const peaks = legs.filter(leg => leg.direction === 1).map(leg => leg.end);
-    const troughs = legs.filter(leg => leg.direction === -1).map(leg => leg.end);
-    if (peaks.length >= 2 && troughs.length >= 2) {
-      const rising = peaks[peaks.length - 1] > peaks[peaks.length - 2] &&
-        troughs[troughs.length - 1] > troughs[troughs.length - 2];
-      const falling = peaks[peaks.length - 1] < peaks[peaks.length - 2] &&
-        troughs[troughs.length - 1] < troughs[troughs.length - 2];
-      return rising ? 'up' : falling ? 'down' : 'flat';
-    }
-
-    const move = prev[prev.length - 1].close - prev[0].close;
-    return move > 0 ? 'up' : move < 0 ? 'down' : 'flat';
-  }
-
   private static precededByDecline(prev: Candle[]): boolean {
-    return this.recentDirection(prev) === 'down';
+    return hasRequiredTrendContext(prev, 'decline');
   }
 
   private static precededByReversalDecline(prev: Candle[]): boolean {
@@ -136,7 +110,7 @@ export class PatternDetector {
   }
 
   private static precededByRally(prev: Candle[]): boolean {
-    return this.recentDirection(prev) === 'up';
+    return hasRequiredTrendContext(prev, 'rally');
   }
 
   private static precededByReversalRally(prev: Candle[]): boolean {
@@ -339,9 +313,9 @@ export class PatternDetector {
    * возникает редко и не влияет на силу сигнала». Оставлен как усилитель.
    */
   static isGappingDoji(c1: Candle, c2: Candle, prev: Candle[], context: PatternContext = {}): PatternDetection {
-    if (!c2.isDoji) return { found: false, name: '' };
+    if (!c2.isDoji || !this.isLongRelative(c1, prev)) return { found: false, name: '' };
     const market = context.market ?? 'crypto';
-    if (this.precededByDecline(prev)) {
+    if (c1.isBearish && this.precededByDecline(prev)) {
       const separated = market === 'stocks' ? c2.high < c1.low : c2.bodyTop <= c1.bodyBottom;
       if (separated) return {
         found: true,
@@ -350,7 +324,7 @@ export class PatternDetector {
       };
     }
     // ЗГ: бычий аналог на растущем рынке Нисон допускает как собственное обобщение.
-    if (this.precededByRally(prev)) {
+    if (c1.isBullish && this.precededByRally(prev)) {
       const separated = market === 'stocks' ? c2.low > c1.high : c2.bodyBottom >= c1.bodyTop;
       if (separated) return {
         found: true,
@@ -614,7 +588,9 @@ export class PatternDetector {
     // «на рынке, прошедшем длительный спад или находящемся в затяжной консолидации»
     // в зоне низких цен. Требуется спад ИЛИ база/консолидация; боковик-основание
     // валиден по книге. Противостоящий подтверждённый рост блокирует сигнал.
-    if (!this.precededByDecline(prior)) {
+    const lowPriceBase = prior.length >= 2 &&
+      assessTrendContext(prior, 'either').structuralDirection === 'flat';
+    if (!this.precededByDecline(prior) && !lowPriceBase) {
       return { found: false, name: '' };
     }
 
@@ -685,9 +661,10 @@ export class PatternDetector {
 
     if (!(c1.isBullish && c2.isBullish)) return { found: false, name: '' };
     if (!this.isLongRelative(c1, this.relWindow(candles, candles.length - 2))) return { found: false, name: '' };
-    if (!this.isSmallRelative(c2, this.relWindow(candles, candles.length - 2))) return { found: false, name: '' };
-    // Малая свеча «едет на плече»: в верхней половине тела длинной.
-    if (c2.bodyBottom < c1.bodyMid || c2.bodyTop > c1.bodyTop) return { found: false, name: '' };
+    if (!this.isSmallRelative(c2, candles.slice(0, -1))) return { found: false, name: '' };
+    // Малая свеча либо «едет на плече» в верхней части длинного тела, либо
+    // образует звезду выше него. Верхняя граница первого тела не является потолком.
+    if (c2.bodyBottom < c1.bodyMid) return { found: false, name: '' };
     if (!this.precededByRally(candles.slice(0, -2))) return { found: false, name: '' };
 
     return { found: true, name: 'ТОРМОЖЕНИЕ', formationSize: 2 };
@@ -728,7 +705,7 @@ export class PatternDetector {
   // ─── гл. 6 ЯС: ХАРАМИ, ПИНЦЕТ, ПОЯС, КОНТРАТАКА, РАЗДЕЛЕНИЕ, ШЕЯ ─────
 
   static isHarami(c1: Candle, c2: Candle, prev: Candle[]): PatternDetection {
-    if (!this.isLongRelative(c1, this.relWindow([...prev, c1], prev.length + 1))) return { found: false, name: '' };
+    if (!this.isLongRelative(c1, prev)) return { found: false, name: '' };
     if (!this.isSmallRelative(c2, [...prev, c1])) return { found: false, name: '' };
     if (!(c2.bodyTop <= c1.bodyTop && c2.bodyBottom >= c1.bodyBottom)) return { found: false, name: '' };
 
@@ -738,7 +715,7 @@ export class PatternDetector {
   }
 
   static isHaramiCross(c1: Candle, c2: Candle, prev: Candle[]): PatternDetection {
-    if (!this.isLongRelative(c1, this.relWindow([...prev, c1], prev.length + 1))) return { found: false, name: '' };
+    if (!this.isLongRelative(c1, prev)) return { found: false, name: '' };
     if (!c2.isDoji) return { found: false, name: '' };
     if (!(c2.bodyTop <= c1.bodyTop && c2.bodyBottom >= c1.bodyBottom)) return { found: false, name: '' };
 
@@ -801,8 +778,10 @@ export class PatternDetector {
   static isCounterattack(c1: Candle, c2: Candle, prev: Candle[], context?: PatternContext): PatternDetection {
     const market = patternContext(context).market;
     if (c1.close !== c2.close) return { found: false, name: '' };
-    const winCA1 = this.relWindow(prev, prev.length - 1);
-    const winCA2 = this.relWindow([...prev, c1], prev.length);
+    // Обе свечи сравниваются с одной предысторией ДО формации: крупное первое
+    // тело не должно само повышать порог и делать второе тело искусственно малым.
+    const winCA1 = prev;
+    const winCA2 = prev;
     const firstLong = this.isLongRelative(c1, winCA1);
     const secondLong = this.isLongRelative(c2, winCA2);
     // На непрерывном рынке встречная свеча может открыться по close предыдущей;

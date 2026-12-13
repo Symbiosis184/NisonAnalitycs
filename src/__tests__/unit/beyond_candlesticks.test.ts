@@ -20,6 +20,16 @@ describe('индекс разницы', () => {
     expect(out[3].movingAverage).toBe(35);
     expect(out[3].disparity).toBeCloseTo((40 - 35) / 35 * 100);
   });
+
+  it('не использует будущие закрытия на префиксах и отклоняет некорректный период', () => {
+    const data = points([10, 12, 11, 15, 14, 18]);
+    const full = disparityIndex(data, 3);
+    for (let end = 1; end <= data.length; end++) {
+      expect(disparityIndex(data.slice(0, end), 3)).toEqual(full.slice(0, end));
+    }
+    expect(() => disparityIndex(data, 0)).toThrow(RangeError);
+    expect(() => disparityIndex(data, 1.5)).toThrow(RangeError);
+  });
 });
 
 describe('three-line break', () => {
@@ -76,6 +86,19 @@ describe('three-line break', () => {
       [35, 168, 165, 'down'],
       [38, 168, 179, 'up'],
     ]);
+  });
+
+  it('сохраняет все прошлые линии на каждом префиксе книжной таблицы 6.1', () => {
+    const data = points([
+      135, 132, 128, 133, 130, 130, 132, 134, 139, 137,
+      145, 158, 147, 143, 150, 149, 160, 164, 167, 156,
+      165, 168, 171, 173, 169, 177, 180, 176, 170, 175,
+      179, 173, 170, 170, 168, 165, 171, 175, 179, 175,
+    ]);
+    const full = threeLineBreak(data);
+    for (let end = 1; end <= data.length; end++) {
+      expect(threeLineBreak(data.slice(0, end))).toEqual(full.filter(line => line.endTime < end));
+    }
   });
 });
 
@@ -152,6 +175,41 @@ describe('Renko', () => {
       ]);
       expect(out.every(b => !b.reversal)).toBe(true);
     });
+  });
+
+  it('воспроизводит полную книжную таблицу 7.1 для пятипунктового Renko', () => {
+    const data = points([
+      135, 132, 128, 133, 130, 130, 132, 134, 139, 137,
+      145, 158, 147, 143, 150, 149, 160, 164, 167, 156,
+      165, 168, 171, 173, 169, 177, 180, 176, 170, 175,
+      179, 173, 170, 170, 168, 165, 171, 175, 179, 175,
+    ]);
+    const out = renko(data, 5);
+    expect(out.map(b => [b.endTime, b.open, b.close, b.direction, b.reversal])).toEqual([
+      [2, 135, 130, 'down', false],
+      [10, 135, 140, 'up', true], [10, 140, 145, 'up', false],
+      [11, 145, 150, 'up', false], [11, 150, 155, 'up', false],
+      [13, 150, 145, 'down', true],
+      [16, 150, 155, 'up', true], [16, 155, 160, 'up', false],
+      [18, 160, 165, 'up', false],
+      [22, 165, 170, 'up', false],
+      [25, 170, 175, 'up', false],
+      [26, 175, 180, 'up', false],
+      [28, 175, 170, 'down', true],
+      [35, 170, 165, 'down', false],
+      [37, 170, 175, 'up', true],
+    ]);
+    for (let end = 1; end <= data.length; end++) {
+      expect(renko(data.slice(0, end), 5)).toEqual(out.filter(brick => brick.endTime < end));
+    }
+  });
+
+  it('сохраняет равенство десятичного движения размеру кирпича', () => {
+    expect(renko(points([0, 0.3]), 0.1).map(b => [b.open, b.close])).toEqual([
+      [0, 0.1], [0.1, 0.2], [0.2, 0.30000000000000004],
+    ]);
+    expect(renko(points([0.2, 0.3]), 0.1)).toHaveLength(1);
+    expect(renko(points([100, 100.1, 100.2, 100.30000000000001]), 0.1)).toHaveLength(3);
   });
 
   it('отклоняет неположительный размер кирпича', () => {
@@ -250,6 +308,65 @@ describe('Kagi', () => {
   it('не выдаёт многоуровневый прорыв, пока закрытие не прошло крайний уровень', () => {
     const out = kagi(points([100, 105, 102, 104, 102, 104.5]), { type: 'fixed', value: 2 });
     expect(kagiMultiLevelBreaks(out, 2)).toEqual([]);
+  });
+
+  it('сохраняет равенство десятичного движения порогу разворота', () => {
+    const initial = kagi(points([0.2, 0.3]), { type: 'fixed', value: 0.1 });
+    expect(initial).toHaveLength(1);
+    expect(initial[0]).toMatchObject({ direction: 'up', startPrice: 0.2, endPrice: 0.3 });
+
+    const reversed = kagi(points([0.2, 0.3, 0.2]), { type: 'fixed', value: 0.1 });
+    expect(reversed).toHaveLength(2);
+    expect(reversed[1]).toMatchObject({ direction: 'down', reversal: true, startPrice: 0.3, endPrice: 0.2 });
+  });
+
+  it('воспроизводит полную книжную таблицу 8.1 для четырёхпунктового Kagi', () => {
+    const data = points([
+      135, 132, 128, 133, 130, 129, 127, 134, 139, 137,
+      145, 158, 147, 143, 150, 149, 160, 164, 167, 156,
+      165, 168, 171, 173, 169, 177, 180, 176, 170, 165,
+      169, 173, 170, 170, 168, 165, 171, 175, 179, 175,
+    ]);
+    const out = kagi(data, { type: 'fixed', value: 4 });
+    expect(out.map(s => [s.endTime, s.startPrice, s.endPrice, s.direction, s.style, s.reversal])).toEqual([
+      [2, 135, 128, 'down', 'yin', false],
+      [3, 128, 133, 'up', 'yin', true],
+      [5, 133, 129, 'down', 'yin', true],
+      [6, 129, 127, 'down', 'yin', false],
+      [7, 127, 133, 'up', 'yin', true], [7, 133, 134, 'up', 'yang', false],
+      [8, 134, 139, 'up', 'yang', false],
+      [10, 139, 145, 'up', 'yang', false],
+      [11, 145, 158, 'up', 'yang', false],
+      [12, 158, 147, 'down', 'yang', true],
+      [13, 147, 143, 'down', 'yang', false],
+      [14, 143, 150, 'up', 'yang', true],
+      [16, 150, 160, 'up', 'yang', false],
+      [17, 160, 164, 'up', 'yang', false],
+      [18, 164, 167, 'up', 'yang', false],
+      [19, 167, 156, 'down', 'yang', true],
+      [20, 156, 165, 'up', 'yang', true],
+      [21, 165, 168, 'up', 'yang', false],
+      [22, 168, 171, 'up', 'yang', false],
+      [23, 171, 173, 'up', 'yang', false],
+      [24, 173, 169, 'down', 'yang', true],
+      [25, 169, 177, 'up', 'yang', true],
+      [26, 177, 180, 'up', 'yang', false],
+      [27, 180, 176, 'down', 'yang', true],
+      [28, 176, 170, 'down', 'yang', false],
+      [29, 170, 169, 'down', 'yang', false], [29, 169, 165, 'down', 'yin', false],
+      [30, 165, 169, 'up', 'yin', true],
+      [31, 169, 173, 'up', 'yin', false],
+      [34, 173, 168, 'down', 'yin', true],
+      [35, 168, 165, 'down', 'yin', false],
+      [36, 165, 171, 'up', 'yin', true],
+      [37, 171, 173, 'up', 'yin', false], [37, 173, 175, 'up', 'yang', false],
+      [38, 175, 179, 'up', 'yang', false],
+      [39, 179, 175, 'down', 'yang', true],
+    ]);
+    for (let end = 1; end <= data.length; end++) {
+      expect(kagi(data.slice(0, end), { type: 'fixed', value: 4 }))
+        .toEqual(out.filter(segment => segment.endTime < end));
+    }
   });
 
   it('отклоняет некорректное число уровней', () => {

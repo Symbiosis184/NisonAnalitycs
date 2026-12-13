@@ -5,7 +5,13 @@ import { dashboardMeta } from '../utils/seo';
 import { TrendingUp, TrendingDown, Activity, AlertCircle, RefreshCw, Target, Shield, Search, X, BookOpen } from 'lucide-react';
 import { api } from '../api/client';
 import type { MarketOverviewItem as MarketOverview } from '../api/types';
-import { formatPrice, formatVolume } from '../utils/format';
+import { formatConfirmedTime, formatPrice, formatVolume } from '../utils/format';
+import {
+  latestConfirmedPatterns,
+  nearestMarketZones,
+  type MarketZoneSide,
+  type NearbyMarketZone,
+} from '../utils/market_levels';
 import { useBinanceWebSocket } from '../hooks/useBinanceWebSocket';
 import { describeNetworkError } from '../utils/http';
 import type { MarketKind } from '../api/market';
@@ -39,6 +45,46 @@ function MarketTabs({ value, onChange }: { value: MarketKind; onChange: (m: Mark
   );
 }
 
+const ZONE_SOURCE_SHORT: Record<NearbyMarketZone['zone']['source'], string> = {
+  swing: 'свинг',
+  polarity: 'смена полярности',
+  'long-body': 'длинное тело',
+  window: 'окно',
+  doji: 'доджи',
+  pattern: 'свечная модель',
+};
+
+function NearbyZoneRow({ side, nearby }: { side: MarketZoneSide; nearby: NearbyMarketZone | null }) {
+  const { t } = useI18n();
+  const isSupport = side === 'support';
+  const label = isSupport ? t('Поддержка') : t('Сопротивление');
+  const color = isSupport ? 'text-cyan-300' : 'text-amber-300';
+  if (!nearby) {
+    return (
+      <div className="flex items-center justify-between gap-3 py-1.5 text-xs">
+        <span className={color}>{label}</span>
+        <span className="text-gray-500">{isSupport ? t('Нет зоны на цене или ниже') : t('Нет зоны на цене или выше')}</span>
+      </div>
+    );
+  }
+  const { zone } = nearby;
+  const distance = nearby.containsPrice
+    ? t('цена внутри зоны')
+    : `${nearby.distancePct === null ? '—' : `${nearby.distancePct.toFixed(2)}%`} ${isSupport ? t('ниже текущей цены') : t('выше текущей цены')}`;
+  return (
+    <div className="py-1.5">
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <span className={`shrink-0 ${color}`}>{label}</span>
+        <span className={`whitespace-nowrap font-mono font-medium ${color}`}>{formatPrice(zone.low)}–{formatPrice(zone.high)}</span>
+      </div>
+      <div className="mt-0.5 flex items-center justify-between gap-3 text-[10px] text-gray-500">
+        <span>{distance}</span>
+        <span className="truncate" title={t(zone.sourceLabel)}>{t(ZONE_SOURCE_SHORT[zone.source])}</span>
+      </div>
+    </div>
+  );
+}
+
 /** Тело карточки инструмента — переиспользуется для топ-8 и произвольного тикера. */
 function MarketCardBody({ item }: { item: MarketOverview }) {
   const { t } = useI18n();
@@ -47,8 +93,8 @@ function MarketCardBody({ item }: { item: MarketOverview }) {
     ? item.symbol.slice(0, -STOCK_SUFFIX.length)
     : item.symbol.replace('USDT', '');
   const confirmed = item.patterns.filter(p => p.confirmed);
-  const nearestResistance = [...item.resistance].sort((a, b) => a.level - b.level);
-  const nearestSupport = [...item.support].sort((a, b) => b.level - a.level);
+  const latestPatterns = latestConfirmedPatterns(item.patterns);
+  const nearest = nearestMarketZones(item);
   return (
     <>
       <div className="mb-3 flex items-center justify-between">
@@ -76,23 +122,30 @@ function MarketCardBody({ item }: { item: MarketOverview }) {
           <span className="font-mono text-xs text-gray-300">{formatVolume(item.volume)}</span>
         </div>
       </div>
-      {(item.patterns.length > 0 || nearestSupport[0] || nearestResistance[0]) ? (
-        <div className="space-y-2 border-t border-gray-800/50 pt-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] uppercase tracking-wide text-gray-500">{t('Книжные наблюдения')}</span>
-            <span className="text-[10px] text-gray-600">{t('компактная выдержка')}</span>
-          </div>
-          {item.patterns.slice(0, 2).map((p, i) => (
-            <div key={`${p.name}-${p.confirmedTime ?? i}-${i}`} className="flex items-center gap-1.5 text-xs text-gray-400">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${p.priceDirection === 'bullish' || (!p.priceDirection && p.type === 'bullish') ? 'bg-green-500' : p.priceDirection === 'bearish' || (!p.priceDirection && p.type === 'bearish') ? 'bg-red-500' : 'bg-gray-500'}`} />
-              <span className="truncate">{t(p.name)}</span>
-              {!p.confirmed && <span className="ml-auto shrink-0 text-amber-500">{t('ожидает')}</span>}
-            </div>
-          ))}
-          {nearestResistance[0] && <div className="text-xs text-gray-400">{t('Сопротивление')}: <span className="font-mono text-red-400">{formatPrice(nearestResistance[0].low)}–{formatPrice(nearestResistance[0].high)}</span></div>}
-          {nearestSupport[0] && <div className="text-xs text-gray-400">{t('Поддержка')}: <span className="font-mono text-green-400">{formatPrice(nearestSupport[0].low)}–{formatPrice(nearestSupport[0].high)}</span></div>}
+      <div className="border-t border-gray-800/50 pt-3">
+        <div className="mb-1 flex items-center justify-between">
+          <span className="text-[10px] uppercase tracking-wide text-gray-500">{t('Ближайшие книжные уровни')}</span>
+          <span className="text-[10px] text-gray-600">D1 · {t('от текущей цены')}</span>
         </div>
-      ) : <div className="border-t border-gray-800/50 pt-3 text-xs text-gray-500">{t('На доступной истории книжные модели и уровни не обнаружены')}</div>}
+        <NearbyZoneRow side="resistance" nearby={nearest.resistance} />
+        <NearbyZoneRow side="support" nearby={nearest.support} />
+      </div>
+
+      <div className="mt-3 border-t border-gray-800/50 pt-3">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-[10px] uppercase tracking-wide text-gray-500">{t('Последние подтверждения')}</span>
+          <span className="text-[10px] text-gray-600">{t('не торговые команды')}</span>
+        </div>
+        {latestPatterns.length > 0 ? latestPatterns.map((p, i) => (
+          <div key={`${p.name}-${p.confirmedTime ?? i}-${i}`} className="mb-1.5 last:mb-0">
+            <div className="flex items-center gap-1.5 text-xs text-gray-400">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${p.priceDirection === 'bullish' || (!p.priceDirection && p.type === 'bullish') ? 'bg-cyan-400' : p.priceDirection === 'bearish' || (!p.priceDirection && p.type === 'bearish') ? 'bg-amber-400' : 'bg-gray-500'}`} />
+              <span className="truncate" title={t(p.name)}>{t(p.name)}</span>
+            </div>
+            <div className="pl-3 text-[10px] text-gray-600">{formatConfirmedTime(p.confirmedTime, 'D')}</div>
+          </div>
+        )) : <p className="text-xs text-gray-500">{t('Подтверждённых моделей на доступной истории нет')}</p>}
+      </div>
     </>
   );
 }

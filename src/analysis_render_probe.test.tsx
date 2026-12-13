@@ -49,6 +49,14 @@ const report: AnalysisReport = {
   gaps: [],
   sma10: 154.5,
   sma65: null,
+  layers: {
+    A: { layer: 'A', patterns: [], support: [], resistance: [], gaps: [] },
+    B: { layer: 'B', sma10: 154.5, sma65: null, lastClosedVolume: 100 },
+    C: {
+      layer: 'C', scenarios: [], costs: { feeRate: 0, slippageRate: 0 },
+      entryAssumption: 'CONFIRMATION_CLOSE_RESEARCH',
+    },
+  },
   generated: Date.now(),
 };
 

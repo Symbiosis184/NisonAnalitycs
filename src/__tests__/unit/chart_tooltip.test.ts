@@ -1,94 +1,71 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { buildBookWarningMarkers, warningCandleIndex } from '../../utils/chart_markers';
 
-interface P {
-  name: string;
-  type: 'bullish' | 'bearish' | 'neutral';
-  candleIndex: number;
-  confirmationIndex?: number | null;
-  confidence: number;
-  confirmed: boolean;
-  priceConfirmed?: boolean;
-  priceDirection?: 'bullish' | 'bearish';
-}
-interface C { time: number; open: number; high: number; low: number; close: number; volume: number }
-
-function direction(pattern: P): 'bullish' | 'bearish' | null {
-  if (pattern.priceDirection) return pattern.priceDirection;
-  return pattern.type === 'bullish' || pattern.type === 'bearish' ? pattern.type : null;
-}
-
-// Контракт данных CandlestickChart: candleIndex хранит конец формации, а время
-// маркера и tooltip определяются фактическим confirmationIndex.
-function buildMarkers(patterns: P[], candles: C[]) {
-  const markerIndex = (p: P) => p.confirmationIndex ?? p.candleIndex;
-  const valid = patterns.filter(p => {
-    const i = markerIndex(p);
-    return p.confirmed && p.priceConfirmed === true && direction(p) !== null && i >= 0 && i < candles.length;
-  }).sort((a, b) => b.confidence - a.confidence);
-  const byTime = new Map<string, { pattern: P; count: number; names: string[] }>();
-  for (const p of valid) {
-    const t = String(Math.floor(candles[markerIndex(p)].time / 1000));
-    const prev = byTime.get(t);
-    if (prev) {
-      prev.count += 1;
-      prev.names.push(p.name);
-    } else {
-      byTime.set(t, { pattern: p, count: 1, names: [p.name] });
-    }
-  }
-  return [...byTime.entries()].map(([time, { pattern, count, names }]) => ({
-    time: Number(time),
-    position: direction(pattern) === 'bullish' ? 'belowBar' : 'aboveBar',
-    count,
-    __tip: names.join(' | '),
-  }));
-}
-
-const mkCandles = (n: number, startMs: number, stepMs: number): C[] =>
-  Array.from({ length: n }, (_, i) => ({
-    time: startMs + i * stepMs, open: 100, high: 101, low: 99, close: 100, volume: 10,
-  }));
-
-const directional = (overrides: Partial<P> = {}): P => ({
-  name: 'МОДЕЛЬ', type: 'bullish', candleIndex: 2, confidence: 78,
-  confirmed: true, priceConfirmed: true, priceDirection: 'bullish', ...overrides,
+const candles = Array.from({ length: 8 }, (_, index) => ({ time: 1_700_000_000_000 + index * 60_000 }));
+const warning = (overrides: Record<string, unknown> = {}) => ({
+  name: 'МОДЕЛЬ A',
+  type: 'bullish' as const,
+  candleIndex: 2,
+  confirmationIndex: 4,
+  confirmed: true,
+  priceConfirmed: true,
+  priceDirection: 'bullish' as const,
+  ...overrides,
 });
 
-describe('chart tooltip и фактический бар подтверждения', () => {
-  it('маркер ставится на confirmationIndex, а не задним числом на конец формации', () => {
-    const candles = mkCandles(6, 1700000000500, 60000);
-    const markers = buildMarkers([
-      directional({ name: 'ДВЕ ВЗЛЕТЁВШИЕ ВОРОНЫ', type: 'bearish', priceDirection: 'bearish', candleIndex: 2, confirmationIndex: 4 }),
-    ], candles);
-    expect(markers).toHaveLength(1);
-    expect(markers[0].time).toBe(Math.floor(candles[4].time / 1000));
-    expect(markers[0].time).not.toBe(Math.floor(candles[2].time / 1000));
-    expect(markers[0].position).toBe('aboveBar');
+describe('контракт книжных маркеров слоя A', () => {
+  it('ставит предупреждение на фактический бар подтверждения', () => {
+    const pattern = warning();
+    expect(warningCandleIndex(pattern)).toBe(4);
+    expect(buildBookWarningMarkers([pattern], candles)).toEqual([{
+      time: Math.floor(candles[4].time / 1000), candleIndex: 4, direction: 'bullish', names: ['МОДЕЛЬ A'], count: 1,
+    }]);
   });
 
-  it('без отдельного подтверждения используется последняя свеча формации', () => {
-    const candles = mkCandles(5, 1700000000000, 60000);
-    const markers = buildMarkers([directional({ confirmationIndex: null })], candles);
-    expect(markers[0].time).toBe(Math.floor(candles[2].time / 1000));
+  it('группирует однонаправленные модели, но не смешивает бычьи и медвежьи на одном баре', () => {
+    const markers = buildBookWarningMarkers([
+      warning(),
+      warning({ name: 'МОДЕЛЬ B' }),
+      warning({ name: 'МЕДВЕЖЬЯ', priceDirection: 'bearish' }),
+    ], candles);
+    expect(markers).toHaveLength(2);
+    expect(markers.find(marker => marker.direction === 'bullish')).toMatchObject({ count: 2, names: ['МОДЕЛЬ A', 'МОДЕЛЬ B'] });
+    expect(markers.find(marker => marker.direction === 'bearish')).toMatchObject({ count: 1, names: ['МЕДВЕЖЬЯ'] });
   });
 
-  it('несколько моделей на одном confirmation bar дают одну стрелку и общий tooltip', () => {
-    const candles = mkCandles(10, 1700000000000, 60000);
-    const markers = buildMarkers([
-      directional({ name: 'МОДЕЛЬ A', candleIndex: 2, confirmationIndex: 4, confidence: 80 }),
-      directional({ name: 'МОДЕЛЬ B', candleIndex: 3, confirmationIndex: 4, confidence: 60 }),
-    ], candles);
-    expect(markers).toHaveLength(1);
-    expect(markers[0].count).toBe(2);
-    expect(markers[0].__tip).toBe('МОДЕЛЬ A | МОДЕЛЬ B');
+  it('fromIndex меняет только видимость, не направление и не привязку к подтверждению', () => {
+    const all = [warning(), warning({ name: 'СТАРАЯ', candleIndex: 0, confirmationIndex: 0 })];
+    expect(buildBookWarningMarkers(all, candles)).toHaveLength(2);
+    expect(buildBookWarningMarkers(all, candles, 3)).toEqual([buildBookWarningMarkers([warning()], candles)[0]]);
   });
 
-  it('pending и нейтральный дожи самостоятельной стрелки не получают', () => {
-    const candles = mkCandles(5, 1700000000000, 60000);
-    const markers = buildMarkers([
-      directional({ confirmed: false, priceConfirmed: false, confirmationIndex: null }),
-      directional({ name: 'ДОДЖИ', type: 'neutral', priceDirection: undefined, priceConfirmed: false }),
-    ], candles);
-    expect(markers).toHaveLength(0);
+  it('не создаёт торговую команду из pending, neutral или неподтверждённого предупреждения', () => {
+    expect(buildBookWarningMarkers([
+      warning({ confirmed: false }),
+      warning({ priceConfirmed: false }),
+      warning({ type: 'neutral', priceDirection: undefined }),
+      warning({ confirmationIndex: 99 }),
+    ], candles)).toEqual([]);
+  });
+
+  it('в reversal оставляет только книжные развороты, а all сохраняет все направленные модели', () => {
+    const patterns = [
+      warning({ name: 'БЫЧЬЕ ПОГЛОЩЕНИЕ', confirmationIndex: 4 }),
+      warning({ name: 'ВОСХОДЯЩИЕ ТРИ МЕТОДА', confirmationIndex: 5 }),
+      warning({ name: 'ДОДЖИ', type: 'neutral', confirmationIndex: 6 }),
+    ];
+
+    expect(buildBookWarningMarkers(patterns, candles, 0, 'reversal')).toEqual([{
+      time: Math.floor(candles[4].time / 1000),
+      candleIndex: 4,
+      direction: 'bullish',
+      names: ['БЫЧЬЕ ПОГЛОЩЕНИЕ'],
+      count: 1,
+    }]);
+    expect(buildBookWarningMarkers(patterns, candles, 0, 'all').flatMap(marker => marker.names)).toEqual([
+      'БЫЧЬЕ ПОГЛОЩЕНИЕ',
+      'ВОСХОДЯЩИЕ ТРИ МЕТОДА',
+      'ДОДЖИ',
+    ]);
   });
 });

@@ -245,7 +245,7 @@ describe('CandlestickChart отображает только книжные пр
     expect(calls.priceLines).toHaveLength(0);
   });
 
-  it('подтверждённый дожи на вершине рисует красную стрелку без смены типа', async () => {
+  it('подтверждённый дожи на вершине рисует amber-стрелку без смены типа', async () => {
     const candles = [
       bar(0, 100, 101, 99, 100),
       bar(86400000, 101, 105, 100, 104),
@@ -271,7 +271,7 @@ describe('CandlestickChart отображает только книжные пр
     expect(calls.markers).toHaveLength(1);
     expect(calls.markers[0].shape).toBe('arrowDown');
     expect(calls.markers[0].position).toBe('aboveBar');
-    expect(calls.markers[0].color).toBe('#fb7185');
+    expect(calls.markers[0].color).toBe('#fbbf24');
   });
 
   it('несколько моделей на одном баре объединяются в одну стрелку', async () => {

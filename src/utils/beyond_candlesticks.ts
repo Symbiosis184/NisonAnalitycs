@@ -32,6 +32,10 @@ export function disparityIndex(
   });
 }
 
+function floatingTolerance(...values: number[]): number {
+  return Number.EPSILON * 4 * Math.max(1, ...values.map(value => Math.abs(value)));
+}
+
 export type ChartDirection = 'up' | 'down';
 
 export interface ThreeLineBreakLine {
@@ -131,13 +135,19 @@ export function renko(points: ClosePoint[], brickSize: number): RenkoBrick[] {
 
   for (const point of clean.slice(1)) {
     const delta = point.close - anchorPrice;
+    // Книжное «равно порогу или больше» не должно теряться из-за того, что,
+    // например, 0.3 - 0.2 в IEEE 754 чуть меньше 0.1. Погрешность зависит
+    // только от машинного представления и не является аналитическим допуском.
+    const tolerance = floatingTolerance(anchorPrice, point.close, brickSize);
     const continuation: boolean = direction === null
-      ? Math.abs(delta) >= brickSize
+      ? Math.abs(delta) >= brickSize - tolerance
       : direction === 'up'
-        ? delta >= brickSize
-        : delta <= -brickSize;
+        ? delta >= brickSize - tolerance
+        : delta <= -brickSize + tolerance;
     const reversal = direction !== null && !continuation && (
-      direction === 'up' ? delta <= -2 * brickSize : delta >= 2 * brickSize
+      direction === 'up'
+        ? delta <= -2 * brickSize + tolerance
+        : delta >= 2 * brickSize - tolerance
     );
     if (!continuation && !reversal) continue;
 
@@ -149,7 +159,9 @@ export function renko(points: ClosePoint[], brickSize: number): RenkoBrick[] {
     // При развороте это противоположная граница последнего кирпича.
     let start = anchorPrice;
     if (reversal) start = direction === 'up' ? anchorPrice - brickSize : anchorPrice + brickSize;
-    const count = Math.floor(Math.abs(point.close - start) / brickSize);
+    const count = Math.floor(
+      (Math.abs(point.close - start) + floatingTolerance(start, point.close, brickSize)) / brickSize,
+    );
     if (count < 1) continue;
 
     const step = nextDirection === 'up' ? brickSize : -brickSize;
@@ -255,8 +267,10 @@ export function kagi(
   };
 
   for (const point of clean.slice(1)) {
+    const threshold = thresholdAt(anchorPrice);
+    const tolerance = floatingTolerance(anchorPrice, point.close, threshold);
     if (direction === null) {
-      if (Math.abs(point.close - anchorPrice) < thresholdAt(anchorPrice)) continue;
+      if (Math.abs(point.close - anchorPrice) < threshold - tolerance) continue;
       direction = point.close > anchorPrice ? 'up' : 'down';
       // ЗГ, правила 1–2: первая восходящая линия — толстая «янь»,
       // первая нисходящая — тонкая «инь».
@@ -272,8 +286,8 @@ export function kagi(
       ? point.close > anchorPrice
       : point.close < anchorPrice;
     const reverse: boolean = currentDirection === 'up'
-      ? anchorPrice - point.close >= thresholdAt(anchorPrice)
-      : point.close - anchorPrice >= thresholdAt(anchorPrice);
+      ? anchorPrice - point.close >= threshold - tolerance
+      : point.close - anchorPrice >= threshold - tolerance;
     if (!extendsLine && !reverse) continue;
 
     const nextDirection: ChartDirection = extendsLine

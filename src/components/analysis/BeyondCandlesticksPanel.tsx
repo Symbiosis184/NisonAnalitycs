@@ -73,8 +73,10 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
     () => candles.map(c => ({ time: c.time, close: c.close })).filter(c => Number.isFinite(c.close)),
     [candles],
   );
-  const lastPrice = points[points.length - 1]?.close ?? 0;
-  const brickSize = Math.max(lastPrice * brickPct / 100, Number.EPSILON);
+  // Фиксированный кирпич не должен пересчитываться от последнего закрытия:
+  // иначе добавление нового бара задним числом меняет всю прошлую серию Renko.
+  const basePrice = points[0]?.close ?? 0;
+  const brickSize = Math.max(basePrice * brickPct / 100, Number.EPSILON);
 
   const disparity = useMemo(
     () => method === 'disparity' ? disparityIndex(points, period) : [],
@@ -86,8 +88,8 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
     [method, points],
   );
   const bricks = useMemo(
-    () => method === 'renko' && lastPrice > 0 ? renko(points, brickSize) : [],
-    [method, points, brickSize, lastPrice],
+    () => method === 'renko' && basePrice > 0 ? renko(points, brickSize) : [],
+    [method, points, brickSize, basePrice],
   );
   const kagiSegments = useMemo(
     () => method === 'kagi' ? kagi(points, { type: kagiType, value: kagiValue }) : [],
@@ -115,6 +117,11 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
 
   return (
     <div className="panel p-4 sm:p-6">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold tracking-wide text-sky-300">A · BEYOND CANDLESTICKS</span>
+        <span className="rounded border border-sky-500/25 px-2 py-0.5 text-[11px] text-sky-300">BOOK RULE</span>
+        <span className="text-[11px] text-gray-500">{t('Пользовательские пороги — параметры построения, не книжные константы.')}</span>
+      </div>
       <p className="mb-4 text-xs leading-relaxed text-gray-400">
         {t('Инструменты из книги С. Нисона «За гранью японских свечей» дополняют свечной анализ: индекс разницы оценивает отклонение цены от средней, а three-line break, Renko и Kagi отфильтровывают незначительные колебания и нагляднее показывают смену направления. Их используют вместе с трендом, свечными моделями и уровнями S/R.')}
       </p>
@@ -145,9 +152,9 @@ export function BeyondCandlesticksPanel({ candles }: { candles: CandleDTO[] }) {
             </label>
           )}
           {method === 'renko' && (
-            <label>{t('Кирпич, % от текущей цены')}
+            <label>{t('Кирпич, % от первой цены ряда')}
               <input
-                aria-label={t('Кирпич, % от текущей цены')}
+                aria-label={t('Кирпич, % от первой цены ряда')}
                 type="number" min={0.01} step={0.1} value={brickPct}
                 onChange={e => setBrickPct(Math.max(0.01, Number(e.target.value) || 0.01))}
                 className="ml-2 w-20 rounded border border-gray-700 bg-gray-900 px-2 py-1 text-gray-200"
